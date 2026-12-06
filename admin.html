@@ -663,6 +663,9 @@
         <label>Kết nối mặc định
           <select name="mode">
             <option value="browser" selected>Tài khoản web</option>
+            <option value="http" hidden>Gemini Web HTTP trực tiếp (cookie, không mở Chrome)</option>
+            <option value="native" hidden>ChatGPT HTTP trực tiếp (OAuth/token)</option>
+            <option value="web" hidden>ChatGPT Web HTTP (thử nghiệm, AGPL-3.0)</option>
             <option value="official"></option>
             <option value="external" hidden></option>
           </select>
@@ -730,7 +733,7 @@
     <p class="hint status-text" data-provider-status role="status"></p>
     <div data-web-extension>
       <div class="acts">
-        <a class="btnlike" href="/admin/extension" download>Tải tiện ích Chrome 1.0.14</a>
+        <a class="btnlike" href="/admin/extension" download>Tải tiện ích Chrome 1.0.15</a>
         <button type="button" class="ghost" data-web-copy-key>Sao chép khóa quản trị</button>
       </div>
       <p class="hint">Mở tab <strong data-web-service></strong> đã đăng nhập, mở tiện ích, dán khóa quản trị rồi bấm đúng tên dịch vụ. Tiện ích mặc định dùng địa chỉ mac2API trên máy này.</p>
@@ -881,7 +884,7 @@
     </details>
     <details class="card disclosure-card" id="museExtension">
       <summary>Tiện ích nhập tài khoản Muse</summary>
-    <div class="card" id="extensionUpgradeNotice" role="note" data-i18n="extension-upgrade-notice"><b>浏览器扩展 1.0.14</b><br><a href="/admin/extension">下载扩展</a>。如需更新解压的扩展，请替换文件后在 <code>chrome://extensions</code> 或 <code>edge://extensions</code> 点击重新加载。</div>
+    <div class="card" id="extensionUpgradeNotice" role="note" data-i18n="extension-upgrade-notice"><b>浏览器扩展 1.0.15</b><br><a href="/admin/extension">下载扩展</a>。如需更新解压的扩展，请替换文件后在 <code>chrome://extensions</code> 或 <code>edge://extensions</code> 点击重新加载。</div>
     <div class="card" style="border-color:rgba(52,211,153,.45)">
       <h3>方式一：浏览器扩展 <span class="tag">推荐 · 零命令行 · 全平台</span></h3>
       <p class="hint">Dùng tiện ích để nhập phiên Muse vào mac2API.</p>
@@ -1808,7 +1811,7 @@ const I18N_EN = {
 };
 /* 含富文本的块：data-i18n="key" → 英文 innerHTML（须保留原有子元素的 id/class/属性） */
 const I18N_EN_HTML = {
-  "extension-upgrade-notice": "<b>Browser extension 1.0.14</b><br><a href=\"/admin/extension\">Download the extension</a>. To update an unpacked installation, replace its files and click Reload at <code>chrome://extensions</code> or <code>edge://extensions</code>.",
+  "extension-upgrade-notice": "<b>Browser extension 1.0.15</b><br><a href=\"/admin/extension\">Download the extension</a>. To update an unpacked installation, replace its files and click Reload at <code>chrome://extensions</code> or <code>edge://extensions</code>.",
   "repo-status-desc": "Comparing your local version with the latest version in the official GitHub repository… (online upgrades keep your <code>.env</code> keys and the <code>data/</code> Account Pool and media data)",
   "auth-banner": "\n      <b>Enter your API Key first so the page can load data</b><br>\n      <span style=\"color:var(--muted)\">\n        The API Key is this service's own \"access password\". It stops other people from using your Muse account quota.\n        It is <b style=\"color:var(--text)\">not</b> your Muse password. It is a random string generated at deploy time (it starts with <code>m2a_</code>).<br>\n        Paste it into the box at the top right and click \"Save\". Your browser remembers it, so you won't need to enter it again.\n      </span>\n    ",
   "model-names-hint": "\n        Model names: <code>muse-spark</code> (chat/code), <code>muse-image</code> (images), <code>muse-video</code> (videos).\n        See the \"Integration Docs\" tab for full examples.\n      ",
@@ -2496,7 +2499,7 @@ const I18N_VI = {
   "✗ 保活失败: 未知错误": "✗ Duy trì phiên thất bại do lỗi chưa xác định"
 };
 const I18N_VI_HTML = {
-  "extension-upgrade-notice": "<b>Tiện ích trình duyệt 1.0.14</b><br><a href=\"/admin/extension\">Tải tiện ích</a>. Để cập nhật bản giải nén, thay tệp rồi bấm Tải lại tại <code>chrome://extensions</code> hoặc <code>edge://extensions</code>.",
+  "extension-upgrade-notice": "<b>Tiện ích trình duyệt 1.0.15</b><br><a href=\"/admin/extension\">Tải tiện ích</a>. Để cập nhật bản giải nén, thay tệp rồi bấm Tải lại tại <code>chrome://extensions</code> hoặc <code>edge://extensions</code>.",
   "repo-status-desc": "Đang đối chiếu phiên bản đã cài với kho cập nhật. Cấu hình <code>.env</code> và dữ liệu trong <code>data/</code> được giữ lại khi cập nhật.",
   "auth-banner": "<b>Nhập API Key để tải dữ liệu</b><br><span style=\"color:var(--muted)\">Dùng khóa truy cập của dịch vụ Muse2API và bấm Lưu.</span>",
   "model-names-hint": "Model: <code>muse-spark</code> (chat và mã), <code>muse-image</code> (ảnh), <code>muse-video</code> (video). Xem mục Hướng dẫn tích hợp để biết ví dụ.",
@@ -2938,6 +2941,12 @@ function showTab(name, {navigate = false, focus = false, playProvider} = {}){
   const advanced = button?.closest('.nav-advanced');
   if (advanced) advanced.open = true;
   if (!button) return;
+  // Keep the provider context when opening the API playground from its
+  // connection screen. The menu entry itself has no provider parameter.
+  if (name === 'play' && !playProvider) {
+    if (activeTab === 'openai') playProvider = 'chatgpt';
+    else if (activeTab === 'gemini') playProvider = 'gemini-web';
+  }
   closeMediaPreview();
   if (activeTab !== name) {
     $('clientKeyDialog').close();
@@ -3968,6 +3977,12 @@ function setupWebConnection(tab, provider){
   let gatewayState;
 
   const externalOption = mode.querySelector('[value=external]');
+  const nativeOption = mode.querySelector('[value=native]');
+  nativeOption.hidden = !chatgpt;
+  const httpOption = mode.querySelector('[value=http]');
+  httpOption.hidden = chatgpt;
+  const webOption = mode.querySelector('[value=web]');
+  webOption.hidden = !chatgpt;
   externalOption.textContent = gatewayName + ' (dịch vụ ngoài đã lưu)';
   mode.querySelector('[value=official]').textContent = officialName + ' trực tiếp';
   official.querySelector('[data-official-key-label]').textContent = 'Khóa ' + officialName;
@@ -3978,6 +3993,589 @@ function setupWebConnection(tab, provider){
   external.querySelector('[data-gateway-help]').href = chatgpt
     ? 'https://github.com/basketikun/chatgpt2api' : 'https://github.com/ntthanh2603/gemini-web-to-api';
   gatewayUrl.placeholder = chatgpt ? 'http://127.0.0.1:3000/v1' : 'http://127.0.0.1:4981/openai/v1';
+
+  if (chatgpt) {
+    const panel = document.createElement('div');
+    panel.className = 'card';
+    panel.innerHTML = `<h3>Đăng nhập ChatGPT trực tiếp</h3>
+      <p class="hint">Dùng tài khoản ChatGPT trong mac2API qua OAuth dành cho ứng dụng cục bộ.
+      Không cần nhập access token hoặc refresh token. Chỉ mở Chrome khi đăng nhập;
+      yêu cầu văn bản sau đó đi qua HTTPS trực tiếp. Luồng này chưa hỗ trợ tạo ảnh.</p>
+      <div class="acts">
+        <button type="button" data-native-oauth-start>Đăng nhập bằng ChatGPT</button>
+        <a data-native-oauth-link href="#" target="_blank" rel="noopener noreferrer" hidden>
+          Mở trang đăng nhập OpenAI</a>
+      </div>
+      <p data-native-status class="hint status-text" role="status" aria-live="polite"></p>
+      <div data-native-accounts></div>
+      <div class="acts">
+        <button type="button" class="ghost" data-native-activate>
+          Dùng kết nối HTTP trực tiếp cho văn bản</button>
+      </div>
+      <details>
+        <summary>Nhập token thủ công (dành cho người dùng nâng cao)</summary>
+        <form data-native-import>
+          <label>Email (tùy chọn)<input type="email" name="email" autocomplete="off"></label>
+          <label>Access token được cấp quyền
+            <input type="password" name="token" autocomplete="off" spellcheck="false" required></label>
+          <label>Refresh token (tùy chọn)
+            <input type="password" name="refresh" autocomplete="off" spellcheck="false"></label>
+          <button type="submit" class="ghost">Thêm token thủ công</button>
+        </form>
+      </details>`;
+    const legacyNativeDetails = document.createElement('details');
+    legacyNativeDetails.innerHTML = '<summary>OAuth chính thức của mac2API (văn bản)</summary>';
+    legacyNativeDetails.append(panel);
+
+    const webPanel = document.createElement('div');
+    webPanel.className = 'card';
+    webPanel.innerHTML = `<h3>Kết nối ChatGPT — chọn cách đăng nhập</h3>
+      <p class="hint">Đăng nhập OAuth chính thức của mac2API không cần lấy
+      access token hay mượn Client ID của OpenAI Platform. Dùng HTTPS trực
+      tiếp cho văn bản; ảnh ưu tiên phiên Codex CLI khi có kết nối hợp lệ.</p>
+      <p class="hint" data-web-capabilities role="status" aria-live="polite"></p>
+      <div class="acts">
+        <button type="button" data-web-official-login>Đăng nhập ChatGPT (OAuth chính thức)</button>
+      </div>
+      <details>
+        <summary>ChatGPT Web HTTP nhúng (thử nghiệm, không chính thức)</summary>
+        <p class="hint">Bộ kết nối ChatGPT2API được nhúng trong mac2API,
+        không chạy cổng 3180. Tuy nhiên luồng đăng nhập này mượn
+        Client ID của OpenAI Platform. OpenAI có thể từ chối mã xác thực
+        với thông báo <strong>“Mã token xác thực không còn hợp lệ”</strong>.
+        Bộ xử lý ảnh HTTP đã được tích hợp nhưng cần <strong>phiên Web
+        được xác minh riêng</strong>. Token từ OAuth chính thức dành cho
+        văn bản không thay thế được phiên Web này.
+        mac2API không thể khắc phục bằng cách tạo lại token hoặc bỏ qua xác thực.
+        Chỉ dùng khi bạn hiểu rõ giới hạn và tự chọn thử nghiệm.</p>
+      <div class="acts">
+        <button type="button" class="ghost" data-web-login>Thử đăng nhập Web HTTP không chính thức</button>
+        <a href="#" target="_blank" rel="noopener noreferrer" data-web-link hidden>Mở trang đăng nhập</a>
+      </div>
+      <p class="hint" data-web-notice role="status" aria-live="polite"></p>
+      <div data-web-callback-area hidden>
+        <label>URL callback tại platform.openai.com/auth/callback
+          <textarea rows="2" data-web-callback autocomplete="off"
+            spellcheck="false" placeholder="https://platform.openai.com/auth/callback?code=...&state=..."></textarea>
+        </label>
+        <button type="button" class="ghost" data-web-finish>Xác nhận callback và lưu phiên</button>
+        <p class="hint">OpenAI chuyển hướng về Platform. Sao chép URL ở thanh địa chỉ,
+        dán tại đây. Không chia sẻ URL này với người khác.</p>
+      </div>
+      <div data-web-accounts></div>
+      <div class="acts">
+        <button type="button" class="ghost" data-web-activate>
+          Kích hoạt ChatGPT Web cho văn bản và ảnh</button>
+      </div>
+      </details>
+      <p class="hint">Mã nguồn yukkcat/chatgpt2api · AGPL-3.0-only ·
+        <a href="/legal/chatgpt-web/license" target="_blank" rel="noopener noreferrer">Giấy phép</a> ·
+        <a href="/legal/chatgpt-web/notice" target="_blank" rel="noopener noreferrer">Bản quyền</a> ·
+        <a href="/legal/chatgpt-web/source">Mã nguồn tương ứng</a></p>`;
+    const codexPanel = document.createElement('div');
+    codexPanel.className = 'card';
+    codexPanel.innerHTML = `<h3>Tạo ảnh HTTP bằng tài khoản ChatGPT (Codex CLI)</h3>
+      <p class="hint">Không cần API key riêng, không mở tab Chrome khi gửi ảnh.
+      Dùng phiên Codex CLI đã đăng nhập trên máy. OAuth văn bản không thay đổi.
+      Đường ảnh Codex là giao thức nội bộ, chưa xác minh bằng lệnh ảnh thật.</p>
+      <p class="hint status-text" data-codex-status role="status" aria-live="polite"></p>
+      <div class="acts">
+        <button type="button" data-codex-activate>Ưu tiên ảnh qua Codex HTTP</button>
+        <button type="button" class="ghost" data-codex-refresh>Kiểm tra phiên Codex</button>
+      </div>`;
+    advanced.append(codexPanel, webPanel, legacyNativeDetails);
+    const codexStatus = codexPanel.querySelector('[data-codex-status]');
+    const codexActivate = codexPanel.querySelector('[data-codex-activate]');
+    const codexRefresh = codexPanel.querySelector('[data-codex-refresh]');
+    const refreshCodex = async () => {
+      try {
+        const result = await api('/admin/chatgpt-codex');
+        codexActivate.disabled = !result.ready || !result.can_activate;
+        codexStatus.dataset.error = String(!result.ready);
+        codexStatus.textContent = result.ready
+          ? 'Đã tìm thấy phiên Codex CLI trên máy · ' + (result.plan_type || 'Tài khoản ChatGPT') +
+            ' · model ảnh ' + result.image_model + '. ' +
+            (result.active ? 'Đã bật gửi ảnh HTTP.' : 'Chưa chuyển các tác vụ ảnh sang HTTP.') +
+            ' Chưa xác minh quyền tạo ảnh bằng lệnh thật.'
+          : result.message;
+        if (result.ready && !result.can_activate)
+          codexStatus.textContent += ' Hãy chọn HTTP trực tiếp cho văn bản để dùng ảnh Codex.';
+      } catch(error) {
+        codexStatus.dataset.error = 'true';
+        codexStatus.textContent = error.message;
+      }
+    };
+    codexRefresh.onclick = refreshCodex;
+    codexActivate.onclick = async () => {
+      codexActivate.disabled = true;
+      try {
+        const result = await api('/admin/chatgpt-codex/activate', {method:'POST'});
+        await refreshCodex();
+        codexStatus.textContent = 'Đã ưu tiên Codex cho ảnh HTTP · cập nhật ' +
+          result.client_grants_updated + ' khóa người dùng; chưa thử ảnh thật.';
+      } catch(error) {
+        codexStatus.dataset.error = 'true';
+        codexStatus.textContent = error.message;
+      } finally { codexActivate.disabled = false; }
+    };
+    void refreshCodex();
+    const webEndpoint = '/admin/chatgpt-web';
+    const webNotice = webPanel.querySelector('[data-web-notice]');
+    const webCapabilities = webPanel.querySelector('[data-web-capabilities]');
+    const webOfficialLogin = webPanel.querySelector('[data-web-official-login]');
+    const webLogin = webPanel.querySelector('[data-web-login]');
+    const webLink = webPanel.querySelector('[data-web-link]');
+    const webFinish = webPanel.querySelector('[data-web-finish]');
+    const webCallback = webPanel.querySelector('[data-web-callback]');
+    const webCallbackArea = webPanel.querySelector('[data-web-callback-area]');
+    const webActivate = webPanel.querySelector('[data-web-activate]');
+    const webAccounts = webPanel.querySelector('[data-web-accounts]');
+    let webLoginSession = '';
+    webOfficialLogin.onclick = () => {
+      legacyNativeDetails.open = true;
+      authStart.click();
+    };
+    const webMessage = (message, failed=false) => {
+      webNotice.textContent = message;
+      webNotice.dataset.error = String(failed);
+    };
+    const webRefresh = async () => {
+      try {
+        const result = await api(webEndpoint);
+        webActivate.disabled = !result.ready;
+        webCapabilities.textContent = result.image_ready
+          ? 'Tạo ảnh HTTP: đã có phiên Web xác minh. Bạn có thể kích hoạt kết nối sau khi kiểm tra quyền.'
+          : (result.official_oss_text_ready
+             ? 'Văn bản OAuth: đã sẵn sàng. Web HTTP thử nghiệm chưa có phiên; hãy xem lựa chọn ảnh Codex ở phía trên.'
+             : 'Văn bản và ảnh Web HTTP chưa có phiên được xác minh. Kết nối cũ không đổi.');
+        webAccounts.replaceChildren();
+        for (const account of result.accounts || []) {
+          const row = document.createElement('div');
+          row.className = 'acts';
+          const summary = document.createElement('span');
+          summary.textContent = (account.email || account.id) + ' · ' +
+            (account.verified ? 'Đã xác minh HTTP Web' : 'Chưa xác minh HTTP Web');
+          const verify = document.createElement('button');
+          verify.type='button'; verify.className='ghost mini'; verify.textContent='Kiểm tra phiên';
+          verify.onclick = async () => {
+            verify.disabled = true;
+            try {
+              await api(webEndpoint + '/accounts/' + encodeURIComponent(account.id) + '/verify',
+                        {method:'POST', timeout:35000});
+              await webRefresh();
+            } catch (error) { webMessage(error.message, true); }
+            finally { verify.disabled = false; }
+          };
+          row.append(summary, verify); webAccounts.append(row);
+        }
+        if (!webLoginSession) webMessage(result.ready
+          ? 'Tài khoản ChatGPT Web sẵn sàng. Có thể kích hoạt văn bản và ảnh.'
+          : 'Chưa có phiên ChatGPT Web được xác minh. Kết nối đang dùng chưa thay đổi.');
+      } catch(error){webMessage(error.message,true);}
+    };
+    webLogin.onclick = async () => {
+      webLogin.disabled = true;
+      const tab = window.open('about:blank','_blank');
+      try {
+        const result = await api(webEndpoint + '/oauth/start',
+                                 {method:'POST',body:JSON.stringify({email:''})});
+        webLoginSession = result.session_id;
+        webLink.href = result.authorize_url;
+        webLink.hidden = false;
+        webCallbackArea.hidden = false;
+        webCallback.value = '';
+        if (tab && !tab.closed) tab.location.replace(result.authorize_url);
+        webMessage('Đã tạo liên kết đăng nhập Web thử nghiệm. Nếu OpenAI báo token xác thực không hợp lệ, đừng thử lặp lại: hãy chọn OAuth chính thức ở phía trên.');
+      } catch(error){
+        if (tab && !tab.closed) tab.close();
+        webMessage(error.message,true);
+      } finally { webLogin.disabled = false; }
+    };
+    webFinish.onclick = async () => {
+      webFinish.disabled = true;
+      try {
+        await api(webEndpoint + '/oauth/finish', {method:'POST',timeout:75000,
+           body:JSON.stringify({session_id:webLoginSession,callback:webCallback.value.trim()})});
+        webLoginSession = '';
+        webCallback.value = '';
+        webCallbackArea.hidden = true;
+        await webRefresh();
+        webMessage('Đã thêm phiên. Bấm Kiểm tra phiên trước khi kích hoạt kết nối.');
+      } catch(error){webMessage(error.message,true);}
+      finally { webFinish.disabled = false; }
+    };
+    webActivate.onclick = async () => {
+      webActivate.disabled = true;
+      try {
+        await api(webEndpoint + '/activate', {method:'POST'});
+        await load();
+        await webRefresh();
+        webMessage('Đã chuyển ChatGPT sang Web HTTP nhúng: văn bản và ảnh, không qua cổng 3180.');
+      } catch(error){webMessage(error.message,true);}
+      finally {webActivate.disabled=false;}
+    };
+    void webRefresh();
+    const endpoint = '/admin/chatgpt-native';
+    const notice = panel.querySelector('[data-native-status]');
+    const accountsArea = panel.querySelector('[data-native-accounts]');
+    const activate = panel.querySelector('[data-native-activate]');
+    const authStart = panel.querySelector('[data-native-oauth-start]');
+    const authLink = panel.querySelector('[data-native-oauth-link]');
+    let authSession = '';
+    let loginInProgress = false;
+    const show = (message, failed=false) => {
+      notice.textContent = message;
+      notice.dataset.error = String(failed);
+    };
+    const refresh = async () => {
+      try {
+        const result = await api(endpoint);
+        activate.disabled = !result.ready;
+        authStart.disabled = !result.oauth_available || loginInProgress;
+        if (!loginInProgress) show(result.ready ? 'Có phiên ChatGPT đã xác minh. Có thể dùng cho văn bản.'
+          : 'Chưa xác minh quyền ChatGPT HTTP; kết nối Chrome hiện tại chưa thay đổi.');
+        accountsArea.replaceChildren();
+        for (const account of result.accounts) {
+          const row = document.createElement('div');
+          row.className = 'acts';
+          const summary = document.createElement('span');
+          summary.textContent = (account.email || account.id) +
+            ' · ' + (account.verified ? 'Phiên đã xác minh' : 'Chưa xác minh') +
+            (account.enabled ? '' : ' · Đã tắt');
+          row.append(summary);
+          for (const [action, label] of [['verify','Kiểm tra phiên'], [
+            account.enabled ? 'disable' : 'enable', account.enabled ? 'Tắt' : 'Bật'],['delete','Xóa']]) {
+            const button = document.createElement('button');
+            button.type = 'button'; button.className = 'ghost mini'; button.textContent = label;
+            button.onclick = async () => {
+              button.disabled = true;
+              try {
+                await api(endpoint + '/accounts/' + encodeURIComponent(account.id) +
+                  '/' + action, {method:'POST',timeout:20000});
+                await refresh();
+              } catch (error) { show(error.message,true); }
+              finally { button.disabled = false; }
+            };
+            row.append(button);
+          }
+          if (account.source === 'oauth' && account.client_id) {
+            const reconnect = document.createElement('button');
+            reconnect.type = 'button';
+            reconnect.className = 'ghost mini';
+            reconnect.textContent = 'Đăng nhập lại';
+            reconnect.onclick = () => startLogin(account.id);
+            row.append(reconnect);
+          }
+          accountsArea.append(row);
+        }
+      } catch(error) { show(error.message,true); }
+    };
+    panel.querySelector('[data-native-import]').onsubmit = async event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const submit = form.querySelector('[type=submit]');
+      submit.disabled = true;
+      try {
+        await api(endpoint + '/accounts/import', {method:'POST',
+          body:JSON.stringify({access_token:form.elements.token.value,
+            refresh_token:form.elements.refresh.value || null, email:form.elements.email.value})});
+        form.elements.token.value = '';
+        form.elements.refresh.value = '';
+        await refresh();
+        show('Đã lưu phiên. Bấm Kiểm tra phiên trước khi kích hoạt.');
+      } catch (error) { show(error.message,true); }
+      finally { submit.disabled = false; }
+    };
+    const pollLogin = async sessionId => {
+      for (let i = 0; i < 180 && authSession === sessionId; i++) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        if (authSession !== sessionId) return;
+        try {
+          const state = await api(endpoint + '/oauth/status/' + encodeURIComponent(sessionId));
+          if (state.status === 'completed') {
+            authSession = '';
+            loginInProgress = false;
+            authStart.disabled = false;
+            await refresh();
+            show('Đã đăng nhập ChatGPT. Kiểm tra quyền sử dụng gói và mô hình trước khi kích hoạt.');
+            return;
+          }
+          if (state.status === 'error') {
+            authSession = '';
+            loginInProgress = false;
+            authStart.disabled = false;
+            show(state.message || 'Đăng nhập ChatGPT không thành công.', true);
+            return;
+          }
+        } catch (error) {
+          if (error.status === 404) {
+            authSession = '';
+            loginInProgress = false;
+            authStart.disabled = false;
+            show('Phiên đăng nhập đã hết hạn. Bấm Đăng nhập bằng ChatGPT để thử lại.', true);
+            return;
+          }
+        }
+      }
+      if (authSession === sessionId) {
+        authSession = '';
+        loginInProgress = false;
+        authStart.disabled = false;
+        show('Hết thời gian đăng nhập. Bạn có thể bắt đầu lại.', true);
+      }
+    };
+    const startLogin = async accountId => {
+      if (loginInProgress) return;
+      loginInProgress = true;
+      authStart.disabled = true;
+      // Reserve a tab synchronously on user click (no new browser/profile).
+      const loginTab = window.open('about:blank', '_blank');
+      try {
+        const result = await api(endpoint + '/oauth/start', {
+          method:'POST', body: JSON.stringify({account_id: accountId || null})
+        });
+        authSession = result.session_id;
+        authLink.href = result.authorize_url;
+        authLink.hidden = false;
+        show('Hoàn tất đăng nhập trên trang OpenAI. mac2API sẽ tự nhận callback và lưu phiên.');
+        if (loginTab && !loginTab.closed) loginTab.location.replace(result.authorize_url);
+        void pollLogin(result.session_id);
+      } catch (error) {
+        if (loginTab && !loginTab.closed) loginTab.close();
+        loginInProgress = false;
+        authStart.disabled = false;
+        show(error.message, true);
+      }
+    };
+    authStart.onclick = () => startLogin(null);
+    activate.onclick = async () => {
+      activate.disabled = true;
+      try {
+        await api(endpoint + '/activate', {method:'POST'});
+        await load();
+        await refresh();
+        show('Đã chọn ChatGPT HTTP trực tiếp cho văn bản. Tạo ảnh chưa được hỗ trợ qua OAuth.');
+      } catch(error){show(error.message,true);}
+      finally {activate.disabled = false;}
+    };
+    void refresh();
+  }
+
+  if (!chatgpt) {
+    const geminiPanel = document.createElement('div');
+    geminiPanel.className = 'card';
+    geminiPanel.innerHTML = `<h3>Tạo ảnh Gemini Web HTTP — không mở tab Chrome</h3>
+      <p class="hint">Sử dụng phiên Gemini đang đăng nhập để tạo ảnh qua HTTP, không cần API key.
+      Đây là giao thức Web không chính thức; Google có thể chặn tải ảnh bằng HTTP.
+      Có thể đồng bộ cookie bằng <b>tiện ích Chrome phiên bản 1.0.15</b> sau một lần đăng nhập,
+      hoặc nhập thủ công dưới đây. Mọi thao tác chỉ thực hiện khi bạn bấm nút.</p>
+      <p data-gemini-http-status class="hint status-text" role="status" aria-live="polite"></p>
+      <div class="acts">
+        <button type="button" data-gemini-http-refresh class="ghost">Kiểm tra kết nối HTTP</button>
+        <button type="button" data-gemini-http-activate>Ưu tiên ảnh Gemini qua HTTP</button>
+        <button type="button" data-gemini-http-clear class="ghost">Xóa phiên HTTP đã lưu</button>
+      </div>
+      <details>
+        <summary>Nhập phiên Gemini Web thủ công (tùy chọn)</summary>
+        <p class="hint">Chỉ nhập phiên của tài khoản bạn sở hữu. Cookie được lưu cục bộ với quyền 0600, không hiển thị lại.</p>
+        <form data-gemini-http-cookies>
+          <label>Cookie __Secure-1PSID
+            <input name="psid" type="password" autocomplete="new-password" required spellcheck="false"></label>
+          <label>Cookie __Secure-1PSIDTS (nếu có)
+            <input name="psidts" type="password" autocomplete="new-password" spellcheck="false"></label>
+          <button type="submit" class="ghost">Lưu phiên Gemini HTTP</button>
+        </form>
+      </details>`;
+    advanced.append(geminiPanel);
+    const httpStatus = geminiPanel.querySelector('[data-gemini-http-status]');
+    const httpRefresh = geminiPanel.querySelector('[data-gemini-http-refresh]');
+    const httpActivate = geminiPanel.querySelector('[data-gemini-http-activate]');
+    const httpClear = geminiPanel.querySelector('[data-gemini-http-clear]');
+    const cookieForm = geminiPanel.querySelector('[data-gemini-http-cookies]');
+    const refreshGeminiHTTP = async () => {
+      try {
+        const info = await api('/admin/gemini-image-http');
+        httpActivate.disabled = !info.ready || !info.active;
+        httpClear.disabled = !info.configured;
+        httpStatus.dataset.error = String(!info.ready);
+        httpStatus.textContent = info.ready
+          ? 'Đã có phiên Gemini HTTP trên máy. Chưa thử tạo ảnh thật; một số ảnh có thể bị Google chặn tải. '
+            + (info.active ? 'Có thể bật ưu tiên ảnh HTTP.' : 'Chọn Tài khoản web để kích hoạt.')
+          : info.configured ? 'Đã lưu phiên nhưng thiếu thư viện Gemini Web HTTP.'
+            : 'Chưa đồng bộ phiên Gemini Web HTTP. Có thể dùng tiện ích Chrome 1.0.15 để đồng bộ từ Chrome đang mở.';
+      } catch (error) {
+        httpStatus.dataset.error = 'true';
+        httpStatus.textContent = error.message;
+      }
+    };
+    httpRefresh.onclick = refreshGeminiHTTP;
+    httpActivate.onclick = async () => {
+      httpActivate.disabled = true;
+      try {
+        const result = await api('/admin/gemini-image-http/activate', {method:'POST'});
+        await refreshGeminiHTTP();
+        httpStatus.textContent = 'Đã ưu tiên ảnh Gemini qua HTTP; cập nhật ' +
+          result.client_grants_updated + ' khóa. Chưa thử lệnh tạo ảnh thật.';
+      } catch (error) {
+        httpStatus.dataset.error = 'true';
+        httpStatus.textContent = error.message;
+      } finally { await refreshGeminiHTTP(); }
+    };
+    httpClear.onclick = async () => {
+      httpClear.disabled = true;
+      try {
+        await api('/admin/gemini-image-http/credentials', {method:'DELETE'});
+        await refreshGeminiHTTP();
+      } catch (error) {
+        httpStatus.dataset.error = 'true';
+        httpStatus.textContent = error.message;
+      }
+    };
+    cookieForm.onsubmit = async event => {
+      event.preventDefault();
+      const btn = cookieForm.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try {
+        await api('/admin/gemini-image-http/credentials', {method:'POST',
+          body: JSON.stringify({
+            psid:cookieForm.elements.psid.value,
+            psidts:cookieForm.elements.psidts.value || null,
+          })});
+        cookieForm.reset();
+        await refreshGeminiHTTP();
+      } catch (error) {
+        httpStatus.dataset.error = 'true';
+        httpStatus.textContent = error.message;
+      } finally { btn.disabled = false; }
+    };
+    void refreshGeminiHTTP();
+
+    const directPanel = document.createElement('div');
+    directPanel.className = 'card';
+    directPanel.innerHTML = `<h3>Gemini Web2API HTTP trực tiếp — quản lý tài khoản</h3>
+      <p class="hint">Gửi văn bản, streaming và ảnh bằng HTTPS trực tiếp tới Gemini Web qua
+      phiên đăng nhập của bạn. Giao thức không chính thức, có thể thay đổi khi Google cập nhật.
+      Chức năng Veo chưa xác minh được và đang tắt. Không cần khóa Google AI Studio.</p>
+      <p data-gemini-direct-status role="status" class="hint status-text" aria-live="polite"></p>
+      <div class="acts"><button type="button" class="ghost" data-gemini-direct-reload>Làm mới trạng thái</button>
+        <button type="button" data-gemini-direct-activate>Chọn Gemini Web HTTP làm mặc định</button></div>
+      <form data-gemini-direct-add autocomplete="off">
+        <label>Tên tài khoản <input name="label" type="text" maxlength="80" placeholder="Ví dụ: Gemini Pro 1" required></label>
+        <label>Cookie __Secure-1PSID <input name="psid" type="password" autocomplete="new-password" spellcheck="false" required></label>
+        <label>Cookie __Secure-1PSIDTS (tùy chọn) <input name="psidts" type="password" autocomplete="new-password" spellcheck="false"></label>
+        <label>Proxy riêng (tùy chọn, để trống dùng mạng hiện tại)
+          <input name="proxy" type="password" autocomplete="new-password" placeholder="http://user:pass@host:port" spellcheck="false"></label>
+        <button type="submit" class="ghost">Thêm tài khoản Gemini</button>
+      </form>
+      <p class="hint">Để đăng nhập: mở Gemini bằng Chrome đang dùng, đăng nhập Google theo cách bình thường,
+      sau đó nhập cookie của chính tài khoản đó. Dữ liệu chỉ lưu trên máy. Trạng thái phiên chỉ được
+      xác minh khi bạn bấm “Kiểm tra”; không có thời điểm hết hạn chính xác do Google công bố.</p>
+      <div data-gemini-direct-accounts></div>`;
+    advanced.append(directPanel);
+    const directStatus = directPanel.querySelector('[data-gemini-direct-status]');
+    const directList = directPanel.querySelector('[data-gemini-direct-accounts]');
+    const directAdd = directPanel.querySelector('[data-gemini-direct-add]');
+    const directActivate = directPanel.querySelector('[data-gemini-direct-activate]');
+    const directAction = async (url, options, success) => {
+      try {
+        await api(url, options);
+        await refreshDirect();
+        directStatus.dataset.error = 'false';
+        if (success) directStatus.textContent = success;
+      } catch(error) {
+        directStatus.dataset.error = 'true';
+        directStatus.textContent = error.message;
+      }
+    };
+    const directButton = (parent, title, handler, muted=false) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = muted ? 'mini ghost' : 'mini';
+      button.textContent = title;
+      button.onclick = async () => {button.disabled = true; try {await handler();} finally {button.disabled = false;}};
+      parent.append(button);
+      return button;
+    };
+    const refreshDirect = async () => {
+      try {
+        const data = await api('/admin/gemini-http');
+        directActivate.disabled = !data.ready || data.active;
+        const accounts = data.accounts || [];
+        const verified = accounts.filter(a => a.state === 'verified').length;
+        directStatus.dataset.error = String(!data.dependency_available);
+        directStatus.textContent = data.dependency_available
+          ? `${accounts.length} tài khoản, ${verified} phiên đã kiểm tra. Văn bản: có mô-đun HTTP; ảnh: chưa kiểm thử thật; Veo: chưa hỗ trợ.${data.active ? ' Đang dùng Gemini HTTP.' : ''}`
+          : 'Thiếu thư viện gemini-webapi trong Python đang chạy. Tài khoản đã lưu; HTTP tạm chưa hoạt động.';
+        directList.replaceChildren();
+        for (const item of accounts) {
+          const row = document.createElement('div');
+          row.className = 'card';
+          const label = document.createElement('p');
+          label.className = 'hint';
+          const code = item.last_error_code ? ` · Lỗi: ${item.last_error_code}` : '';
+          label.textContent = `${item.label} · ${item.enabled ? 'Đã bật' : 'Đã tắt'} · ${item.state || 'Chưa xác minh'}${item.has_proxy ? ' · Proxy riêng' : ' · Mạng máy'}${code}`;
+          row.append(label);
+          const buttons = document.createElement('div');
+          buttons.className = 'acts';
+          const url = '/admin/gemini-http/accounts/' + encodeURIComponent(item.id);
+          directButton(buttons, 'Kiểm tra', () => directAction(url + '/check', {method:'POST'}, 'Đã kiểm tra phiên, không gửi tác vụ AI.'), true);
+          directButton(buttons, item.enabled ? 'Tạm tắt' : 'Bật lại',
+            () => directAction(url, {method:'PATCH', body:JSON.stringify({enabled:!item.enabled})}), true);
+          directButton(buttons, 'Ngắt kết nối', async () => {
+            if (confirm('Xóa cookie đã lưu của tài khoản này?'))
+              await directAction(url + '/disconnect', {method:'POST'}, 'Đã xóa phiên Gemini đã lưu.');
+          }, true);
+          directButton(buttons, 'Xóa tài khoản', async () => {
+            if (confirm('Xóa tài khoản Gemini này khỏi mac2API?'))
+              await directAction(url, {method:'DELETE'});
+          }, true);
+          row.append(buttons);
+          const details = document.createElement('details');
+          details.innerHTML = `<summary>Thay cookie hoặc đổi proxy</summary><form autocomplete="off">
+            <label>Cookie __Secure-1PSID (để trống nếu chỉ đổi proxy)
+              <input name="psid" type="password" autocomplete="new-password" spellcheck="false"></label>
+            <label>Cookie __Secure-1PSIDTS (tùy chọn)
+              <input name="psidts" type="password" autocomplete="new-password" spellcheck="false"></label>
+            <label>Proxy mới (để trống để dùng mạng máy)
+              <input name="proxy" type="password" autocomplete="new-password" spellcheck="false"></label>
+            <button type="submit" class="ghost">Lưu thay đổi</button></form>`;
+          details.querySelector('form').onsubmit = async event => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const body = {proxy:form.elements.proxy.value};
+            if (form.elements.psid.value) {
+              body.psid = form.elements.psid.value;
+              body.psidts = form.elements.psidts.value;
+            }
+            await directAction(url, {method:'PATCH', body:JSON.stringify(body)}, 'Đã lưu tài khoản. Bấm Kiểm tra để xác minh phiên.');
+            form.reset();
+          };
+          row.append(details);
+          directList.append(row);
+        }
+        if (!accounts.length) directList.textContent = 'Chưa có tài khoản Gemini Web HTTP.';
+      } catch(error) {
+        directStatus.dataset.error = 'true';
+        directStatus.textContent = error.message;
+      }
+    };
+    directPanel.querySelector('[data-gemini-direct-reload]').onclick = refreshDirect;
+    directActivate.onclick = () => directAction('/admin/gemini-http/activate', {method:'POST'},
+      'Đã kích hoạt Gemini Web HTTP, giữ nguyên Muse và ChatGPT.').then(load);
+    directAdd.onsubmit = async event => {
+      event.preventDefault();
+      const button = directAdd.querySelector('button[type=submit]');
+      button.disabled = true;
+      try {
+        const data = new FormData(directAdd);
+        await directAction('/admin/gemini-http/accounts', {method:'POST', body:JSON.stringify({
+          label:data.get('label'), psid:data.get('psid'), psidts:data.get('psidts'), proxy:data.get('proxy')
+        })}, 'Đã thêm tài khoản. Bấm Kiểm tra để xác minh phiên.');
+        directAdd.reset();
+      } finally {button.disabled = false;}
+    };
+    void refreshDirect();
+  }
 
   setupProviderOutput(section.querySelector('[data-provider-output]'), provider);
   section.querySelector('[data-open-try]').onclick = () => showTab('play', {navigate:true, focus:true, playProvider:provider});
@@ -4028,7 +4626,10 @@ function setupWebConnection(tab, provider){
       : settings.official_configured ? 'Để trống để giữ khóa đã lưu' : '';
     model.value = settings.image_model;
     activeMode.textContent = settings.mode === 'official' ? ' · ' + officialName
-      : settings.mode === 'external' ? ' · ' + gatewayName : '';
+      : settings.mode === 'external' ? ' · ' + gatewayName :
+      settings.mode === 'http' ? ' · Gemini Web HTTP trực tiếp' :
+      settings.mode === 'native' ? ' · ChatGPT HTTP trực tiếp' :
+      settings.mode === 'web' ? ' · ChatGPT Web HTTP (AGPL)' : '';
     updateControls();
     let message = '';
     if (settings.mode === 'official') message = settings.official_configured
@@ -4037,6 +4638,7 @@ function setupWebConnection(tab, provider){
     if (settings.mode === 'external') message = gatewayState?.ready
       ? 'Đang dùng ' + gatewayName + '.'
       : 'Hãy lưu và kiểm tra lại kết nối ' + gatewayName + '.';
+    if (settings.mode === 'http') message = 'Đã chọn Gemini Web HTTP. Tác vụ gửi trực tiếp qua phiên Gemini đã lưu.';
     showStatus(message);
   }
 
@@ -4064,6 +4666,23 @@ function setupWebConnection(tab, provider){
     showStatus(useOfficial || useGateway ? 'Đang kiểm tra kết nối…' : 'Đang lưu kết nối…');
     let verified = false;
     try {
+      if (mode.value === 'web') {
+        await api('/admin/chatgpt-web/activate', {method:'POST'});
+        render({...state, mode:'web'});
+        showStatus('Đã bật ChatGPT Web HTTP nhúng, không cần cổng 3180.');
+        return;
+      }
+      if (mode.value === 'http') {
+        render(await api('/admin/gemini-http/activate', {method:'POST'}).then(() => api(endpoint)));
+        showStatus('Đã kích hoạt Gemini Web HTTP trực tiếp cho văn bản và ảnh. Video hiện chưa hỗ trợ.');
+        return;
+      }
+      if (mode.value === 'native') {
+        await api('/admin/chatgpt-native/activate', {method:'POST'});
+        render({...state, mode:'native'});
+        showStatus('Đã kích hoạt ChatGPT HTTP trực tiếp.');
+        return;
+      }
       if (useOfficial) {
         const draft = {model: officialText.value.trim(), image_model: model.value.trim()};
         if (!state.official_key_from_env && officialKey.value.trim()) draft.api_key = officialKey.value.trim();
@@ -5119,6 +5738,8 @@ const playMedia = {
 };
 let playModelRequest = 0;
 let playRunRevision = 0;
+let playPreferredProvider = '';
+const playManuallySelected = new Set();
 for (const id of ['playText', 'imgPrompt', 'vidPrompt']) {
   const storageKey = 'mac2api.play.draft.' + id;
   $(id).value = readStored('sessionStorage', storageKey);
@@ -5159,7 +5780,9 @@ function resetPlayCredentials(){
   $('playKeyField').hidden = true;
   $('playDiscover').disabled = false;
   playMessage('');
-  clearPlayModels(true);
+  // Do not show the Muse placeholder as though it were the selected AI
+  // before the fresh catalog has loaded.
+  clearPlayModels();
 }
 
 function clearPlayResults(){
@@ -5173,17 +5796,54 @@ function clearPlayResults(){
   }
 }
 
+// Provider intent comes before all old selections. Codex (when explicitly
+// activated) becomes the recommended image provider for a fresh session;
+// an actual manual selection always wins over automatic preference.
+function choosePlayModel(kind, options, previous, requestedProvider, suggestedProvider, manual){
+  if (kind !== 'video' && requestedProvider) {
+    const target = requestedProvider + '/' + kind;
+    return options.includes(target) ? target : '';
+  }
+  if (manual && options.includes(previous)) return previous;
+  if (kind !== 'video' && suggestedProvider) {
+    const target = suggestedProvider + '/' + kind;
+    return options.includes(target) ? target : '';
+  }
+  return options.includes(previous) ? previous : options[0] || '';
+}
+
+for (const [kind, id] of Object.entries(playModelFields)) {
+  $(id).addEventListener('change', () => {
+    playManuallySelected.add(kind);
+    const model = $(id).value;
+    const provider = model.slice(0, model.lastIndexOf('/'));
+    if (kind !== 'video' && ['muse', 'chatgpt', 'gemini-web'].includes(provider)) {
+      playPreferredProvider = provider;
+    }
+    if (kind === 'image' || kind === 'video') {
+      // A previous model's result must never appear as the chosen model's
+      // output. Its task remains resumable under its own session key.
+      clearPlayResults();
+      void runPlayMedia(kind);
+    }
+  });
+}
+
 async function loadPlayModels(provider){
   const request = ++playModelRequest;
   $('playDiscover').disabled = true;
   const previous = Object.fromEntries(Object.entries(playModelFields).map(([kind, id]) => [kind, $(id).value]));
-  if (provider) {
-    // Leave these empty until we can select the intended provider from the catalog.
-    for (const kind of ['text', 'image']) $(playModelFields[kind]).value = '';
-    updatePlayButtons();
-  }
+  if (provider) playPreferredProvider = provider;
+  // Disable every send control while loading; never submit the hardcoded
+  // Muse placeholder just because model discovery has not returned yet.
+  clearPlayModels();
+  playMessage('Đang tải danh sách mô hình được cấp quyền…');
   try {
-    const data = await api('/v1/models', {authKey:playAuth()});
+    const [data, codex] = await Promise.all([
+      api('/v1/models', {authKey:playAuth()}),
+      $('playAuthMode').value === 'admin' && !provider && !playPreferredProvider
+        ? api('/admin/chatgpt-codex').catch(() => null) : Promise.resolve(null),
+    ]);
     if (request !== playModelRequest || activeTab !== 'play') return;
     if (!Array.isArray(data?.data)) throw new Error('Danh sách mô hình chưa sẵn sàng.');
     const aliases = {'muse-spark':'muse/text', 'muse-image':'muse/image', 'muse-video':'muse/video'};
@@ -5193,20 +5853,25 @@ async function loadPlayModels(provider){
       const kind = model.type || (['image', 'video'].includes(id.split('/').at(-1)) ? id.split('/').at(-1) : 'text');
       if (byKind[kind] && id) byKind[kind].set(id, id);
     }
+    const suggestedProvider = playPreferredProvider || (codex?.active ? 'chatgpt' : '');
     for (const [kind, id] of Object.entries(playModelFields)) {
       const options = [...byKind[kind].keys()];
       $(id).replaceChildren(...options.map(model => new Option(model, model)));
-      if (provider && kind !== 'video') $(id).value = provider + '/' + kind;
-      else if (options.includes(previous[kind])) $(id).value = previous[kind];
+      $(id).value = choosePlayModel(kind, options, previous[kind], provider,
+                                   suggestedProvider, playManuallySelected.has(kind));
     }
     updatePlayButtons();
-    playMessage(Object.values(byKind).some(models => models.size)
-      ? ['Chỉ hiển thị mô hình có trong danh sách của khóa này.', 'Showing models in this key’s catalog.', '仅显示此密钥目录中的模型。'][uiLang]
-      : ['Khóa này chưa có mô hình khả dụng.', 'This key has no available models.', '此密钥暂无可用模型。'][uiLang]);
+    const missing = (provider || suggestedProvider) &&
+      !$(playModelFields.image).value && byKind.image.size;
+    playMessage(missing
+      ? 'Model ảnh ' + (provider || suggestedProvider) + '/image không có trong quyền truy cập. Không tự chuyển sang Muse.'
+      : Object.values(byKind).some(models => models.size)
+        ? ['Chỉ hiển thị mô hình có trong danh sách của khóa này.', 'Showing models in this key’s catalog.', '仅显示此密钥目录中的模型。'][uiLang]
+        : ['Khóa này chưa có mô hình khả dụng.', 'This key has no available models.', '此密钥暂无可用模型。'][uiLang], Boolean(missing));
     for (const kind of Object.keys(playMedia)) runPlayMedia(kind);
   } catch (error) {
     if (request !== playModelRequest) return;
-    if ($('playAuthMode').value === 'client') clearPlayModels();
+    clearPlayModels();
     playMessage(t(error.message), true);
   } finally {
     if (request === playModelRequest) $('playDiscover').disabled = false;
@@ -5264,6 +5929,14 @@ function readPlayTask(storageKey){
     const task = JSON.parse(readStored('sessionStorage', storageKey));
     return typeof task?.requestKey === 'string' ? task : null;
   } catch { return null; }
+}
+
+function playTaskStorageKey(scope, kind, model){
+  const legacy = 'mac2api.play.media.' + scope + '.' + kind;
+  // Existing Muse tasks retain their key so in-flight media can resume;
+  // every other model is isolated to prevent resuming a Muse task under
+  // ChatGPT/Codex or Gemini after switching the dropdown.
+  return model === 'muse/' + kind ? legacy : legacy + '.' + encodeURIComponent(model);
 }
 
 async function pollPlayTask(route, id, authKey, active, showProgress) {
@@ -5336,7 +6009,9 @@ async function runPlayMedia(kind, request = null) {
     if (request) playMessage(isAdmin ? 'Hãy nhập khóa quản trị để gửi tác vụ.' : 'Hãy kiểm tra khóa người dùng.', true);
     return;
   }
-  const storageKey = 'mac2api.play.media.' + scope + '.' + kind;
+  const model = request?.model || $(playModelFields[kind]).value;
+  if (!model) return;
+  const storageKey = playTaskStorageKey(scope, kind, model);
   let task = readPlayTask(storageKey);
   const previous = task;
   if (!request && !task) return;

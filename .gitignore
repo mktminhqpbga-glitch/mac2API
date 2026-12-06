@@ -80,6 +80,16 @@ data/admin-key.json
 data/chrome-extensions.json
 data/web-accounts.json
 
+# Local OAuth and HTTP provider sessions (never publish tokens)
+data/chatgpt-native-accounts.json
+data/chatgpt-web-embedded/
+data/gemini-web-http-accounts.json
+data/gemini-image-http.json
+data/.gemini-web-*
+
+# Third-party documentation screenshots may show account identifiers
+third_party/chatgpt2api/docs/images/
+
 # Per-user API key digests and permissions
 data/api-clients.json
 

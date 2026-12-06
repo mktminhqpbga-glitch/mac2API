@@ -305,7 +305,7 @@ class WebGatewaySettings(BaseModel):
 
 
 class WebConnectionSettings(BaseModel):
-    mode: Literal["browser", "official", "external"]
+    mode: Literal["browser", "official", "external", "native", "web", "http"]
     image_model: str = Field(pattern=MODEL_ID)
 
 

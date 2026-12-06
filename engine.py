@@ -1665,6 +1665,9 @@ class MuseEngine:
         if re.search(
                 r"(?:未|没(?:有)?|无法|不能|未能)[^。！？!?\n]{0,16}(?:生成|制作|提供|完成)|"
                 r"(?:生成|制作|渲染|处理)[^。！？!?\n]{0,12}(?:失败|未成功)|"
+                r"\b(?:không\s+thể|chưa\s+thể|không\s+được)\b[^.!?\n]{0,60}\b(?:tạo|dựng|kết\s+xuất)\b"
+                r"[^.!?\n]{0,32}\b(?:video|clip)\b|"
+                r"\b(?:video|clip)\b[^.!?\n]{0,60}\b(?:thất\s+bại|không\s+thành\s+công)\b|"
                 r"\b(?:not|never|hasn['’]t|wasn['’]t|isn['’]t)\s+(?:(?:be|been|successfully)\s+){0,3}"
                 r"(?:generated|created|completed|ready)|"
                 r"\b(?:no|without)\s+(?:video|clip|image|picture|animation)\b"
@@ -1674,6 +1677,16 @@ class MuseEngine:
                 r"\b(?:video|image|render|upload)\b[^.\n]{0,32}\bfailed\b",
                 text, re.I):
             return False
+        # Muse may post a progress message long before a video attachment appears.
+        # Do not classify those completed text bubbles as a text-only refusal.
+        if re.search(
+                r"(?:video|clip)\s+(?:đang\s+được|đang)\s+(?:tạo|dựng|xử lý|kết xuất)|"
+                r"\bđang\s+(?:tạo|dựng|xử lý|kết xuất)\s+(?:video|clip)\b|"
+                r"\b(?:video|clip)\s+(?:is\s+)?(?:being\s+)?(?:generated|rendered|processed)\b|"
+                r"\b(?:generating|rendering|processing)\s+(?:your\s+|the\s+)?(?:video|clip)\b|"
+                r"(?:正在生成视频|视频生成中|视频正在渲染|正在渲染视频)",
+                text, re.I):
+            return True
         return bool(re.search(
             r"\.(?:webp|png|jpe?g|mp4|webm)|imagine_media|deliverable|"
             r"generated\s+.*image|verified\s+generated|artifact|"

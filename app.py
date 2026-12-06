@@ -70,6 +70,12 @@ from engine import MusePageUnavailable, MuseProxyError, MuseReferenceUploadError
 from store import ClientRevisionConflict, Store
 from generation_timing import PendingMedia, PendingMediaStore, QueuePolicy, QueueSettings, TaskNotQueued, TaskTiming
 from managed_web import ManagedWebAccounts, visible_chrome_available
+from chatgpt_native_auth import NativeChatGPTAccounts
+from chatgpt_native_backend import NativeChatGPTBackend
+from chatgpt_web_embedded import EmbeddedChatGPTWebBackend
+from codex_image_http import CodexImageHTTP
+from gemini_image_http import GeminiImageHTTP
+from gemini_web_http import GeminiWebHTTP
 from proxy import normalize_server, request_proxy_context, split_proxy_url
 from media_storage import CAPACITY_BYTES, CLEANUP_BYTES, delete_media_file, media_entries, media_owner, new_media_name, save_media
 from web_providers import (DEFAULT_WEB_CDP_PORT, MANAGED_PROVIDER_IDS, MAX_IMAGE_BYTES, PROVIDERS as WEB_PROVIDERS,
@@ -158,6 +164,20 @@ client_usage = ClientUsage(os.path.join(CFG.data_dir, "api-usage.sqlite3"))
 chat_providers = ChatProviders(CFG.data_dir)
 chatgpt2api = WebGateway(CFG.data_dir, name="chatgpt2api", label="ChatGPT2API",
                         provider="chatgpt", settings=ChatGPT2APISettings)
+native_chatgpt_accounts = NativeChatGPTAccounts(CFG.data_dir)
+native_chatgpt = NativeChatGPTBackend(native_chatgpt_accounts)
+embedded_chatgpt_web = EmbeddedChatGPTWebBackend(native_chatgpt_accounts, CFG.data_dir)
+codex_image_http = CodexImageHTTP()
+gemini_image_http = GeminiImageHTTP(CFG.data_dir)
+gemini_web_http = GeminiWebHTTP(CFG.data_dir)
+CODEX_IMAGE_ENABLED = Path(CFG.data_dir) / "chatgpt-codex-image.enabled"
+
+
+def _codex_image_selected():
+    # Opt-in is persistent and independent of the native OSS text setting.
+    # Merely installing Codex CLI must never silently reroute an existing
+    # working image call to an unverified private endpoint.
+    return CODEX_IMAGE_ENABLED.is_file()
 gemini_web2api = WebGateway(CFG.data_dir, name="gemini-web2api", label="Gemini-Web2API",
                             provider="gemini-web", settings=GeminiWeb2APISettings)
 WEB_GATEWAYS = {gateway.provider: gateway for gateway in (chatgpt2api, gemini_web2api)}
@@ -223,6 +243,13 @@ def _module_provider(model: str, kind: str) -> str | None:
     if expected != kind:
         raise HTTPException(400, "Mô-đun không phù hợp với loại tác vụ ở endpoint này.")
     return provider if provider != "muse" else None
+
+
+def _explicit_gemini_request(model: str) -> bool:
+    """Never let unrecognized Gemini/Veo model identifiers fall into Muse."""
+    value = (model or "").lower().strip()
+    return value.startswith(("gemini", "veo", "models/gemini", "models/veo",
+                             "google/gemini", "google/veo"))
 
 
 def _web_call(fn, *args, on_acquired=None, on_queue=None, queue_guard=None,
@@ -324,11 +351,17 @@ def _run_web_generation(provider, prompt, *, image, timeout, on_acquired=None, o
             raise HTTPException(error.status, str(error)) from error
 
 
-def _run_web_image(provider, prompt, timeout, **callbacks):
-    gateway = _generation_gateway(provider, callbacks)
+def _run_web_image(provider, prompt, timeout, *, reference_images=None, **callbacks):
+    gateway = _generation_gateway(provider, callbacks, kind="image")
     if gateway:
-        data, ext = gateway.image(prompt, timeout, before_send=lambda: _start_gateway_request(gateway, **callbacks))
+        options = {"references": reference_images} if gateway is gemini_web_http else {}
+        if reference_images and gateway is not gemini_web_http:
+            raise HTTPException(400, "Kết nối AI này chưa hỗ trợ ảnh tham chiếu.")
+        data, ext = gateway.image(prompt, timeout, before_send=lambda: _start_gateway_request(gateway, **callbacks),
+                                  **options)
     else:
+        if reference_images:
+            raise HTTPException(400, "Phiên Gemini HTTP không sẵn sàng; không chuyển sang Chrome.")
         data, ext = _run_web_generation(provider, prompt, image=True, timeout=timeout, **callbacks)
     name = new_media_name(ext)
     try:
@@ -338,10 +371,10 @@ def _run_web_image(provider, prompt, timeout, **callbacks):
     return {"filename": name, "path": path, "size": size, "kind": "image"}
 
 
-def _generation_gateway(provider, callbacks):
+def _generation_gateway(provider, callbacks, *, kind="text"):
     allowed_accounts = callbacks.get("allowed_accounts")
     allowed = allowed_accounts() if allowed_accounts else None
-    connection = _select_web_gateway(provider, allowed)
+    connection = _select_web_gateway(provider, allowed, kind=kind)
     if not connection and provider == "chatgpt" and allowed is not None:
         if not any(_chatgpt_browser_account(account) for account in allowed):
             _check_dispatch(allowed_accounts, None)
@@ -352,13 +385,38 @@ def _chatgpt_browser_account(aid):
     return aid.startswith("ext-chatgpt-") or managed_web.has_account(aid, "chatgpt")
 
 
-def _select_web_gateway(provider, allowed_ids=None):
+def _select_web_gateway(provider, allowed_ids=None, *, kind="text"):
     if provider not in OFFICIAL_WEB_CONNECTIONS:
         return None
     official = OFFICIAL_WEB_CONNECTIONS[provider]
     external = WEB_GATEWAYS[provider]
-    choices = {"browser": None, "external": external, "official": official}
+    choices = {"browser": None, "external": external, "official": official,
+               "http": gemini_web_http if provider == "gemini-web" else None}
     mode = _default_web_connection(provider)
+    if provider == "gemini-web" and mode == "http":
+        # Explicit HTTP mode fails closed, including when the cookie expires.
+        return gemini_web_http
+    if provider == "gemini-web" and kind == "image" and mode == "browser":
+        # Cookie-backed Gemini Web HTTP uses no tab, unlike the Chrome
+        # extension. Once configured it fails closed if cookies expire.
+        if (gemini_image_http.status()["configured"]
+                and (allowed_ids is None or gemini_image_http.account_id in allowed_ids)):
+            return gemini_image_http
+    if provider == "chatgpt" and mode == "web":
+        # Explicit AGPL embedded mode never starts a sidecar and never falls
+        # back to Chrome even when a former client scope disallows it.
+        return embedded_chatgpt_web
+    if provider == "chatgpt" and mode == "native":
+        # OSS OAuth is for text only. A pre-existing Codex CLI OAuth login
+        # can serve images directly over HTTP, without Chrome. If an auth
+        # file exists but is expired/invalid, fail closed (no Chrome tabs).
+        if kind == "image":
+            if (_codex_image_selected()
+                    and (allowed_ids is None or codex_image_http.account_id in allowed_ids)):
+                return codex_image_http
+            return None
+        # Explicit native mode never falls back to the Chrome bridge.
+        return native_chatgpt
     if allowed_ids is None:
         return choices[mode]
     if external.account_id in allowed_ids and official.settings()["mode"] is None:
@@ -391,6 +449,16 @@ def _start_gateway_request(gateway, *, allowed_accounts=None, on_acquired=None, 
     if queue_guard:
         queue_guard()
     _check_dispatch(allowed_accounts, gateway.account_id)
+    if gateway is native_chatgpt and not native_chatgpt_accounts.ready():
+        raise HTTPException(503, "Chưa có phiên ChatGPT HTTP đã xác minh; không gửi tác vụ.")
+    if gateway is embedded_chatgpt_web and not native_chatgpt_accounts.ready(source="web"):
+        raise HTTPException(503, "Chưa có phiên ChatGPT Web HTTP được xác minh; không gửi tác vụ.")
+    if gateway is codex_image_http and not codex_image_http.status()["ready"]:
+        raise HTTPException(503, "Phiên Codex CLI chưa sẵn sàng cho tạo ảnh; không gửi tác vụ.")
+    if gateway is gemini_image_http and not gemini_image_http.status()["ready"]:
+        raise HTTPException(503, "Gemini chưa có phiên HTTP hợp lệ; không gửi tác vụ.")
+    if gateway is gemini_web_http and not gemini_web_http.status()["ready"]:
+        raise HTTPException(503, "Gemini HTTP chưa có tài khoản sẵn sàng; không gửi tác vụ.")
     if on_queue:
         on_queue(already_queued)
     if on_acquired:
@@ -401,8 +469,13 @@ def _start_gateway_request(gateway, *, allowed_accounts=None, on_acquired=None, 
 
 def _image_module(req):
     provider = _module_provider(req.model, "image")
-    if provider and (req.n != 1 or _image_references(req)):
-        raise HTTPException(400, "Mô-đun web hiện tạo một ảnh từ văn bản và chưa nhận ảnh tham chiếu.")
+    if provider is None and _explicit_gemini_request(req.model):
+        raise HTTPException(400, "Chọn model gemini-web/image để tạo hoặc chỉnh ảnh Gemini Web HTTP.")
+    if provider and req.n != 1:
+        raise HTTPException(400, "Mô-đun web hiện chỉ nhận tạo một ảnh mỗi lần.")
+    if provider and _image_references(req) and not (provider == "gemini-web" and
+             _select_web_gateway("gemini-web", kind="image") is gemini_web_http):
+        raise HTTPException(400, "Chỉ kết nối Gemini Web HTTP mới hỗ trợ ảnh tham chiếu.")
     return provider
 
 
@@ -1806,6 +1879,26 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None, *, langu
     refs = _video_references(r)
     has_ref = bool(refs)
     kinds = kinds or ["image"] * len(refs)
+    # Huobao already supplies a self-contained, reference-labelled shot prompt.
+    # Re-wrapping it would wrongly treat its reference SHEET as an opening frame
+    # and duplicate requests to create/confirm the video. Keep other clients'
+    # behaviour unchanged, including their delivery instruction.
+    production_marker = "HUOBAO_MUSE_PRODUCTION_V1\n"
+    if user_prompt.startswith(production_marker):
+        # Huobao already included the verified ratio, resolution and scenario.
+        # Preserve the text; do not insert duration or generic chat wrappers.
+        return user_prompt[len(production_marker):].strip()
+    compact_marker = "HUOBAO_MUSE_COMPACT_V1\n"
+    if user_prompt.startswith(compact_marker):
+        concise = user_prompt[len(compact_marker):].strip()
+        specs = []
+        if r.aspect_ratio:
+            specs.append(f"Tỷ lệ: {r.aspect_ratio}")
+        if r.duration is not None:
+            specs.append(f"Thời lượng: {r.duration} giây")
+        if r.resolution:
+            specs.append(f"Độ phân giải: {r.resolution}")
+        return "\n".join([" · ".join(specs), concise] if specs else [concise])
     if language != "zh":
         return _media_prompt_localized(r, refs, kinds, language, video=True)
     if any(k != "image" for k in kinds):
@@ -2266,11 +2359,12 @@ def _web_account_state(provider, allowed_ids=None):
     return _gateway_state(gateway, allowed_ids) if gateway else _chrome_account_state(provider, allowed_ids)
 
 
-def _gateway_state(gateway, allowed_ids):
+def _gateway_state(gateway, allowed_ids, *, kind="text"):
     config = gateway.status()
     permitted = allowed_ids is None or gateway.account_id in allowed_ids
     configured = config["configured"] and permitted
-    ready = configured and config["ready"]
+    image_verified = config.get("image_ready") if gateway is embedded_chatgpt_web else config.get("ready")
+    ready = configured and (image_verified if kind == "image" else config["ready"])
     return {"configured": configured, "connected": ready, "ready": ready, "busy": False,
             "reason": "ready" if ready else "credentials_unverified" if configured else "not_configured"}
 
@@ -2348,10 +2442,17 @@ def capabilities(request: Request, client=Depends(contract_auth)):
         state = states[provider]
         if rules is not None and provider == "muse":
             state = _muse_capability_state(_catalog_accounts(client, f"muse/{kind}"))
+        elif rules is None and provider == "chatgpt":
+            # OSS OAuth may be ready for text while its image path still
+            # needs an independently connected Chrome account. Don't claim
+            # chatgpt/image is ready merely because text OAuth works.
+            image_or_text_gateway = _select_web_gateway(provider, kind=kind)
+            state = (_gateway_state(image_or_text_gateway, None, kind=kind)
+                     if image_or_text_gateway else _chrome_account_state(provider))
         elif rules is not None and (provider in WEB_PROVIDERS or provider in WEB_GATEWAYS):
             allowed_ids = _catalog_accounts(client, model_id)
-            gateway = _select_web_gateway(provider, allowed_ids)
-            state = _gateway_state(gateway, allowed_ids) if gateway else _chrome_account_state(provider, allowed_ids)
+            gateway = _select_web_gateway(provider, allowed_ids, kind=kind)
+            state = _gateway_state(gateway, allowed_ids, kind=kind) if gateway else _chrome_account_state(provider, allowed_ids)
             if not gateway and state["ready"] and GEN_LOCK.full():
                 state.update(busy=True, reason="busy")
         references = provider == "muse" and kind in ("image", "video")
@@ -2649,7 +2750,8 @@ async def _sync_image(req, prompt, reference_images, owner, route):
             if provider:
                 if job:
                     options["on_account"] = lambda aid, label: _record_account(job, aid, label)
-                res = _generate_owned(owner, _run_web_image, provider, prompt, timeout, **options)
+                res = _generate_owned(owner, _run_web_image, provider, prompt, timeout,
+                                      reference_images=reference_images, **options)
             else:
                 if job:
                     options["on_account"] = lambda aid, attempt: _record_account(job, aid, _muse_account_name(aid))
@@ -2750,6 +2852,7 @@ def _dispatch_media_task(task, payload, job=None, *, already_queued=0.0):
                 options["already_queued"] = already_queued
             if provider != "muse":
                 res = _run_web_image(provider, payload.prompt, payload.timeout,
+                                     reference_images=payload.references,
                                      on_acquired=acquired, on_queue=timing.queued,
                                      on_account=lambda aid, label: _media_account(timing, job, aid, label=label),
                                      queue_guard=timing.check_queued, **options)
@@ -2817,7 +2920,8 @@ def create_image_task(req: ImageRequest,
     options = {"owner": owner, "submission": submission,
                "route": request.url.path if request else "/v1/images/tasks"}
     if provider:
-        return _queue_image(req, _web_image_prompt(req), [], **options)
+        refs = _prepare_reference_images(_image_references(req), public_only=bool(owner))
+        return _queue_image(req, _web_image_prompt(req), refs, **options)
     refs = _prepare_reference_images(_image_references(req), **({"public_only": True} if owner else {}))
     kinds = _reference_kinds(refs)
     _validate_muse_references(req.prompt, kinds)
@@ -2861,9 +2965,11 @@ async def images_generations(req: ImageRequest, _=Depends(api_auth), request: Re
         return JSONResponse(status_code=202, content=_task_receipt(existing))
     if provider:
         prompt = _web_image_prompt(req)
+        refs = await asyncio.to_thread(_prepare_reference_images, _image_references(req),
+                                       **({"public_only": True} if owner else {}))
         if req.async_:
-            return await asyncio.to_thread(_queue_image, req, prompt, [], owner=owner, route=route, submission=submission)
-        return await _sync_image(req, prompt, [], owner, route)
+            return await asyncio.to_thread(_queue_image, req, prompt, refs, owner=owner, route=route, submission=submission)
+        return await _sync_image(req, prompt, refs, owner, route)
     ref_images = await asyncio.to_thread(
         _prepare_reference_images, _image_references(req), **({"public_only": True} if owner else {}))
     kinds = _reference_kinds(ref_images)
@@ -2876,13 +2982,15 @@ async def images_generations(req: ImageRequest, _=Depends(api_auth), request: Re
 
 
 @app.post("/muse/v1/images/edits")
+@app.post("/gemini/v1/images/edits")
 @app.post("/v1/images/edits")
 async def images_edits(request: Request, _=Depends(api_auth),
                        idempotency_key: Annotated[str | None, Header()] = None):
     """OpenAI 兼容的图生图/图像编辑接口，兼容 multipart/form-data 与 application/json。"""
     content_type = request.headers.get("content-type", "").lower()
     prompt = ""
-    model = "muse-image"
+    default_model = "gemini-web/image" if _path_provider(request) == "gemini-web" else "muse-image"
+    model = default_model
     size = None
     aspect_ratio = None
     response_format = "url"
@@ -2894,7 +3002,7 @@ async def images_edits(request: Request, _=Depends(api_auth),
         async with request.form(max_files=MAX_REFERENCE_IMAGES, max_fields=20) as form:
             async_mode = form.get("async", False)
             prompt = form.get("prompt") or ""
-            model = form.get("model") or "muse-image"
+            model = form.get("model") or default_model
             size = form.get("size")
             aspect_ratio = form.get("aspect_ratio")
             response_format = form.get("response_format") or "url"
@@ -2933,7 +3041,7 @@ async def images_edits(request: Request, _=Depends(api_auth),
             raise HTTPException(400, "Nội dung JSON của yêu cầu chỉnh ảnh phải là một object.")
         async_mode = body.get("async", False)
         prompt = body.get("prompt") or ""
-        model = body.get("model") or "muse-image"
+        model = body.get("model") or default_model
         size = body.get("size")
         aspect_ratio = body.get("aspect_ratio")
         response_format = body.get("response_format") or "url"
@@ -2959,15 +3067,24 @@ async def images_edits(request: Request, _=Depends(api_auth),
     req_obj = _scope_request_model(request, "image", req_obj)
     _authorize_model(_, req_obj.model, "image")
     owner = _client_id(_)
-    if _module_provider(req_obj.model, "image"):
-        raise HTTPException(400, "Mô-đun web chưa hỗ trợ chỉnh sửa ảnh.")
+    edit_provider = _image_module(req_obj)
+    if edit_provider and not (edit_provider == "gemini-web" and
+                              _select_web_gateway("gemini-web", kind="image") is gemini_web_http):
+        raise HTTPException(400, "Mô-đun web này chưa hỗ trợ chỉnh sửa ảnh.")
     submission = (await asyncio.to_thread(_media_submission, req_obj, idempotency_key)
                   if req_obj.async_ and idempotency_key else None)
-    existing = _replayed_media_task(store.tasks.values(), "image", "muse", owner, submission)
+    existing = _replayed_media_task(store.tasks.values(), "image", edit_provider or "muse", owner, submission)
     if existing:
         return JSONResponse(status_code=202, content=_task_receipt(existing))
     ref_image_data = await asyncio.to_thread(
         _prepare_reference_images, ref_image_data, **({"public_only": True} if owner else {}))
+    if edit_provider == "gemini-web":
+        prompt = _web_image_prompt(req_obj)
+        route = getattr(getattr(request, "url", None), "path", "/v1/images/edits")
+        if req_obj.async_:
+            return await asyncio.to_thread(_queue_image, req_obj, prompt, ref_image_data,
+                                           owner=owner, route=route, submission=submission)
+        return await _sync_image(req_obj, prompt, ref_image_data, owner, route)
     kinds = _reference_kinds(ref_image_data)
     _validate_muse_references(req_obj.prompt, kinds)
     full_prompt = build_image_prompt(req_obj, kinds, language=store.muse_prompt_language())
@@ -2980,11 +3097,15 @@ async def images_edits(request: Request, _=Depends(api_auth),
 
 # ------------------------- 生视频（异步任务） -------------------------
 @app.post("/muse/v1/videos")
+@app.post("/gemini/v1/videos")
 @app.post("/v1/videos")
 @app.post("/muse/v1/videos/generations")
 @app.post("/v1/videos/generations")
 async def create_video(req: VideoRequest, _=Depends(api_auth), request: Request = None,
                        idempotency_key: Annotated[str | None, Header()] = None):
+    if _explicit_gemini_request(req.model) or _path_provider(request) == "gemini-web":
+        raise HTTPException(501, {"code": "GEMINI_WEB_VIDEO_UNSUPPORTED",
+                                  "message": "Chưa xác minh được tạo Veo qua HTTP Gemini Web; không gửi sang Muse."})
     req = _scope_request_model(request, "video", req)
     _authorize_model(_, req.model, "video")
     owner = _client_id(_)
@@ -3031,12 +3152,14 @@ async def create_video(req: VideoRequest, _=Depends(api_auth), request: Request 
 
 
 @app.get("/muse/v1/videos/{task_id}")
+@app.get("/gemini/v1/videos/{task_id}")
 @app.get("/v1/videos/{task_id}")
 @app.get("/muse/v1/videos/generations/{task_id}")
 @app.get("/v1/videos/generations/{task_id}")
-def get_video(task_id: str, _=Depends(api_auth)):
+def get_video(task_id: str, _=Depends(api_auth), request: Request = None):
     t = store.get_task(task_id)
-    if not t or t.get("kind") != "video":
+    scope = _path_provider(request)
+    if not t or t.get("kind") != "video" or (scope and scope != (t.get("provider") or "muse")):
         raise HTTPException(404, "task 不存在")
     _require_task_owner(t, _)
     out = _public_task(t, _)
@@ -3173,17 +3296,26 @@ async def chat_completions(req: ChatRequest, request: Request, _=Depends(api_aut
 async def _chat_completions(req, request, owner, job, provider_route):
     options = _text_browser_options(owner, req.model, job)
     web_provider = _module_provider(req.model, "text")
+    if not web_provider and not provider_route and _explicit_gemini_request(req.model):
+        raise HTTPException(400, "Chọn model gemini-web/text để chat Gemini Web HTTP.")
     if web_provider:
-        if req.tools or any(isinstance(msg.content, list) and any(
+        gateway = _generation_gateway(web_provider, options)
+        native_tools = gateway is native_chatgpt
+        if (req.tools and not native_tools) or any(isinstance(msg.content, list) and any(
             isinstance(part, dict) and part.get("type") not in (None, "text", "input_text", "output_text")
             for part in msg.content
         ) for msg in req.messages):
-            raise HTTPException(400, "Mô-đun web chỉ nhận văn bản và chưa hỗ trợ gọi công cụ.")
+            raise HTTPException(400, "Kết nối AI này chưa hỗ trợ công cụ hoặc nội dung đa phương tiện.")
         prompt = build_chat_prompt(req.messages, language="vi") or (req.prompt or "").strip()
         if not prompt:
             raise HTTPException(400, "Hãy nhập nội dung chat.")
         timeout = max(1, min(req.timeout or CFG.chat_timeout, 600))
-        if gateway := _generation_gateway(web_provider, options):
+        if gateway:
+            if native_tools:
+                messages = [msg.model_dump(exclude_none=True) for msg in req.messages]
+                return await gateway.chat(messages, prompt, req.stream, timeout,
+                                          tools=req.tools, tool_choice=req.tool_choice,
+                                          before_send=lambda: _start_gateway_request(gateway, **options))
             messages = [{"role": msg.role, "content": content} for msg in req.messages
                         if (content := _content_text(msg.content, "vi").strip())]
             return await gateway.chat(messages, prompt, req.stream, timeout,
@@ -3845,6 +3977,553 @@ async def configure_chatgpt2api(settings: ChatGPT2APISettings, _=Depends(auth)):
     return JSONResponse(await chatgpt2api.configure(settings), headers=NO_STORE)
 
 
+class NativeChatGPTTokenInput(BaseModel):
+    access_token: SecretStr = Field(min_length=32, max_length=8192)
+    refresh_token: SecretStr | None = Field(default=None, max_length=8192)
+    email: str = Field(default="", max_length=254)
+
+
+class NativeChatGPTOAuthStartInput(BaseModel):
+    email: str = Field(default="", max_length=254)
+    account_id: str | None = Field(default=None, max_length=100)
+
+
+class NativeChatGPTOAuthFinishInput(BaseModel):
+    session_id: str
+    callback: str = Field(min_length=1, max_length=8192)
+
+
+@app.get("/admin/chatgpt-native")
+def get_native_chatgpt(_=Depends(auth)):
+    return JSONResponse(native_chatgpt_accounts.status(), headers=NO_STORE)
+
+
+@app.get("/admin/chatgpt-web")
+def get_embedded_chatgpt_web(_=Depends(auth)):
+    status = embedded_chatgpt_web.status()
+    accounts = [a for a in native_chatgpt_accounts.list_accounts() if a.get("source") == "web"]
+    return JSONResponse({**status, "accounts": accounts, "license": "AGPL-3.0-only",
+                         "upstream": "yukkcat/chatgpt2api", "sidecar_required": False,
+                         "active_mode": _default_web_connection("chatgpt"),
+                         "official_oss_text_ready": native_chatgpt_accounts.ready(source="oauth")},
+                        headers=NO_STORE)
+
+
+@app.get("/legal/chatgpt-web/license")
+def embedded_chatgpt_web_license():
+    return FileResponse(Path(__file__).resolve().parent / "LICENSE.AGPL-3.0",
+                        media_type="text/plain; charset=utf-8", headers=NO_STORE)
+
+
+@app.get("/legal/chatgpt-web/notice")
+def embedded_chatgpt_web_notice():
+    return FileResponse(Path(__file__).resolve().parent / "NOTICE_CHATGPT_WEB.md",
+                        media_type="text/plain; charset=utf-8", headers=NO_STORE)
+
+
+@app.get("/legal/chatgpt-web/source")
+def embedded_chatgpt_web_source():
+    """Offer corresponding source for the combined AGPL-covered localhost app.
+
+    Curated source-only paths prevent .env, cookies, database and other
+    private runtime files from ever being included in the download.
+    """
+    root = Path(__file__).resolve().parent
+    suffixes = {".py", ".js", ".ts", ".tsx", ".html", ".css", ".json", ".md",
+                ".txt", ".toml", ".yaml", ".yml", ".sh", ".command", ".lock"}
+    main_names = {"LICENSE", "LICENSE.AGPL-3.0", "NOTICE_CHATGPT_WEB.md", "VERSION", "requirements.txt"}
+    candidates = [p for p in root.iterdir() if p.is_file()
+                  and not p.is_symlink() and (p.suffix in suffixes or p.name in main_names)]
+    for folder in ("adapters", "extension", "tests", "tools", "deploy", "docs"):
+        base = root / folder
+        if not base.is_dir():
+            continue
+        for path in base.rglob("*"):
+            if (path.is_file() and not path.is_symlink() and
+                    not any(part.startswith(".") or part in {"data", "__pycache__", "node_modules"}
+                            for part in path.relative_to(base).parts[:-1]) and
+                    (path.suffix in suffixes or path.name in {"LICENSE", "NOTICE", "VERSION", "INTEGRATION.md"})):
+                candidates.append(path)
+    # Include every original upstream source file (Vue/SVG/assets and hidden
+    # templates included) without ever traversing runtimeData, .git or venv.
+    # A pinned manifest is safer than globbing a writable vendor data folder.
+    vendor = root / "third_party" / "chatgpt2api"
+    manifest_path = vendor / "UPSTREAM_FILES.txt"
+    if not manifest_path.is_file():
+        raise HTTPException(503, "Thiếu danh sách mã nguồn ChatGPT2API đi kèm.")
+    upstream_files = manifest_path.read_text(encoding="utf-8").splitlines()
+    original_upstream_paths = set()
+    for filename in upstream_files:
+        relative = Path(filename)
+        if (relative.is_absolute() or ".." in relative.parts or
+                "data" in relative.parts or "__pycache__" in relative.parts):
+            raise HTTPException(503, "Danh sách mã nguồn ChatGPT2API không hợp lệ.")
+        path = vendor / relative
+        if not path.is_file() or path.is_symlink():
+            raise HTTPException(503, "Thiếu tệp nguồn ChatGPT2API được cấp phép.")
+        candidates.append(path)
+        original_upstream_paths.add(path)
+    for name in ("INTEGRATION.md", "UPSTREAM_FILES.txt"):
+        candidates.append(vendor / name)
+    buffer = io.BytesIO()
+    total_bytes = 0
+    with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in candidates:
+            if ((path.name.startswith(".") and path not in original_upstream_paths)
+                    or path.stat().st_size > 10 * 1024 * 1024):
+                continue
+            total_bytes += path.stat().st_size
+            if total_bytes > 50 * 1024 * 1024:
+                raise HTTPException(503, "Gói mã nguồn vượt giới hạn dung lượng.")
+            archive.write(path, path.relative_to(root).as_posix())
+    return Response(buffer.getvalue(), media_type="application/zip",
+                    headers={**NO_STORE, "Content-Disposition":
+                             'attachment; filename="mac2api-chatgpt-web-agpl-source.zip"'})
+
+
+@app.post("/admin/chatgpt-web/oauth/start")
+def start_embedded_chatgpt_web_oauth(body: NativeChatGPTOAuthStartInput, _=Depends(auth)):
+    return JSONResponse(embedded_chatgpt_web.oauth.start(body.email), headers=NO_STORE)
+
+
+@app.post("/admin/chatgpt-web/oauth/finish")
+def finish_embedded_chatgpt_web_oauth(body: NativeChatGPTOAuthFinishInput, _=Depends(auth)):
+    return JSONResponse(embedded_chatgpt_web.oauth.finish(body.session_id, body.callback),
+                        headers=NO_STORE)
+
+
+@app.post("/admin/chatgpt-web/accounts/{account_id}/verify")
+async def verify_embedded_chatgpt_web_account(account_id: str, _=Depends(auth)):
+    return JSONResponse(await asyncio.to_thread(embedded_chatgpt_web.verify, account_id),
+                        headers=NO_STORE)
+
+
+@app.post("/admin/chatgpt-web/activate")
+def activate_embedded_chatgpt_web(_=Depends(auth)):
+    if not embedded_chatgpt_web.status()["image_ready"]:
+        raise HTTPException(409, "Chưa có tài khoản ChatGPT Web HTTP được xác minh quyền tạo ảnh. "
+                                 "Giữ nguyên kết nối đang dùng.")
+    migrated = _replace_embedded_chatgpt_web_grants()
+    OFFICIAL_WEB_CONNECTIONS["chatgpt"].save(WebConnectionSettings(
+        mode="web", image_model=OFFICIAL_WEB_CONNECTIONS["chatgpt"].settings()["image_model"]))
+    return JSONResponse({"mode": "web", "ready": True, "sidecar_required": False,
+                         "client_grants_updated": migrated, "browser_fallback": False},
+                        headers=NO_STORE)
+
+
+@app.get("/admin/chatgpt-codex")
+def get_codex_image_connection(_=Depends(auth)):
+    return JSONResponse({**codex_image_http.status(),
+                         "active": (_default_web_connection("chatgpt") == "native"
+                                    and _codex_image_selected()),
+                         "can_activate": _default_web_connection("chatgpt") == "native",
+                         "text_oauth_unmodified": True}, headers=NO_STORE)
+
+
+def _activate_codex_image_grants():
+    """Switch *image-only* Chrome account grants to Codex, after a backup.
+
+    Native ChatGPT OAuth text, Muse, Gemini and special explicit account
+    grants stay unchanged. This never touches Codex CLI's auth.json.
+    """
+    pending = []
+    for client in store.list_clients():
+        if client.get("revoked_at") or "chatgpt" not in client.get("providers", []):
+            continue
+        rules = client.get("rules")
+        entry = rules.get("chatgpt/image") if isinstance(rules, dict) else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("accounts"), list):
+            continue
+        before = entry["accounts"]
+        after = list(dict.fromkeys(
+            codex_image_http.account_id if isinstance(aid, str) and _chatgpt_browser_account(aid)
+            else aid for aid in before
+        ))
+        if before != after:
+            updated = {**rules, "chatgpt/image": {**entry, "accounts": after}}
+            pending.append((client["id"], client.get("revision", 0), updated))
+    if not pending:
+        return 0
+    folder = Path(CFG.data_dir) / "backups" / "chatgpt-codex-image"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder.chmod(0o700)
+    backup = folder / ("api-clients-" + uuid.uuid4().hex + ".json")
+    shutil.copy2(store.clients_file, backup)
+    backup.chmod(0o600)
+    try:
+        for client_id, revision, rules in pending:
+            store.update_client(client_id, rules=rules, expected_revision=revision)
+    except (ClientRevisionConflict, OSError):
+        raise HTTPException(409, "Quyền truy cập vừa thay đổi. Đã lưu bản sao trước khi sửa.") from None
+    return len(pending)
+
+
+@app.post("/admin/chatgpt-codex/activate")
+def activate_codex_image_connection(_=Depends(auth)):
+    if _default_web_connection("chatgpt") != "native":
+        raise HTTPException(409, "Cần dùng OAuth trực tiếp cho văn bản trước khi chọn ảnh Codex.")
+    if not codex_image_http.status()["ready"]:
+        raise HTTPException(409, "Codex CLI chưa có phiên đăng nhập ChatGPT hợp lệ.")
+    changed = _activate_codex_image_grants()
+    CODEX_IMAGE_ENABLED.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    CODEX_IMAGE_ENABLED.parent.chmod(0o700)
+    descriptor = os.open(CODEX_IMAGE_ENABLED,
+                         os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    try:
+        os.write(descriptor, b"1\n")
+        os.fchmod(descriptor, 0o600)
+    finally:
+        os.close(descriptor)
+    return JSONResponse({"ready": True, "mode": "native",
+                         "image_mode": "codex", "image_model": codex_image_http.image_model,
+                         "client_grants_updated": changed,
+                         "requires_chrome": False, "verified_live_image": False},
+                        headers=NO_STORE)
+
+
+class GeminiWebImageCookiesInput(BaseModel):
+    psid: SecretStr = Field(min_length=8, max_length=8192)
+    psidts: SecretStr | None = Field(default=None, max_length=8192)
+
+
+class GeminiHTTPAccountInput(BaseModel):
+    label: str = Field(min_length=1, max_length=80)
+    psid: SecretStr = Field(min_length=8, max_length=8192)
+    psidts: SecretStr | None = Field(default=None, max_length=8192)
+    proxy: SecretStr | None = Field(default=None, max_length=1024)
+
+
+class GeminiHTTPAccountUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=80)
+    psid: SecretStr | None = Field(default=None, min_length=8, max_length=8192)
+    psidts: SecretStr | None = Field(default=None, max_length=8192)
+    proxy: SecretStr | None = Field(default=None, max_length=1024)
+    enabled: bool | None = None
+
+
+@app.get("/admin/gemini-http")
+def gemini_http_status(_=Depends(auth)):
+    return JSONResponse({**gemini_web_http.status(),
+                         "active": _default_web_connection("gemini-web") == "http"}, headers=NO_STORE)
+
+
+@app.post("/admin/gemini-http/accounts")
+def gemini_http_add_account(body: GeminiHTTPAccountInput, _=Depends(auth)):
+    return JSONResponse(gemini_web_http.add_account(
+        body.label, body.psid.get_secret_value(),
+        body.psidts.get_secret_value() if body.psidts else "",
+        body.proxy.get_secret_value() if body.proxy else ""), headers=NO_STORE)
+
+
+@app.patch("/admin/gemini-http/accounts/{account_id}")
+def gemini_http_update_account(account_id: str, body: GeminiHTTPAccountUpdate, _=Depends(auth)):
+    return JSONResponse(gemini_web_http.update_account(
+        account_id, label=body.label, enabled=body.enabled,
+        proxy=body.proxy.get_secret_value() if body.proxy is not None else None,
+        psid=body.psid.get_secret_value() if body.psid is not None else None,
+        psidts=body.psidts.get_secret_value() if body.psidts is not None else None), headers=NO_STORE)
+
+
+@app.delete("/admin/gemini-http/accounts/{account_id}")
+def gemini_http_delete_account(account_id: str, _=Depends(auth)):
+    return JSONResponse(gemini_web_http.delete_account(account_id), headers=NO_STORE)
+
+
+@app.post("/admin/gemini-http/accounts/{account_id}/disconnect")
+def gemini_http_disconnect_account(account_id: str, _=Depends(auth)):
+    return JSONResponse(gemini_web_http.disconnect_account(account_id), headers=NO_STORE)
+
+
+@app.post("/admin/gemini-http/accounts/{account_id}/check")
+async def gemini_http_check_account(account_id: str, _=Depends(auth)):
+    # This request only checks authentication; it never generates content.
+    return JSONResponse(await gemini_web_http.check(account_id), headers=NO_STORE)
+
+
+def _activate_gemini_http_grants():
+    """Update existing Gemini browser client grants only on explicit activation."""
+    changes = []
+    for client in store.list_clients():
+        if client.get("revoked_at") or "gemini-web" not in client.get("providers", []):
+            continue
+        rules = client.get("rules")
+        if not isinstance(rules, dict):
+            continue
+        updated = dict(rules)
+        for model in ("gemini-web/text", "gemini-web/image"):
+            entry = rules.get(model)
+            if not isinstance(entry, dict) or not isinstance(entry.get("accounts"), list):
+                continue
+            before = entry["accounts"]
+            after = list(dict.fromkeys(
+                gemini_web_http.account_id if isinstance(aid, str) and
+                (aid == gemini_image_http.account_id or aid.startswith("ext-gemini-web-") or
+                 aid == "linked-chrome" or managed_web.has_account(aid, "gemini-web")) else aid
+                for aid in before))
+            if before != after:
+                updated[model] = {**entry, "accounts": after}
+        if updated != rules:
+            changes.append((client["id"], client.get("revision", 0), updated))
+    if not changes:
+        return 0
+    folder = Path(CFG.data_dir) / "backups" / "gemini-web-http"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder.chmod(0o700)
+    backup = folder / ("api-clients-" + uuid.uuid4().hex + ".json")
+    shutil.copy2(store.clients_file, backup)
+    backup.chmod(0o600)
+    try:
+        for client_id, revision, rules in changes:
+            store.update_client(client_id, rules=rules, expected_revision=revision)
+    except (ClientRevisionConflict, OSError):
+        raise HTTPException(409, "Quyền Gemini vừa thay đổi. Đã sao lưu để đối chiếu.") from None
+    return len(changes)
+
+
+@app.post("/admin/gemini-http/activate")
+def gemini_http_activate(_=Depends(auth)):
+    if not gemini_web_http.status()["ready"]:
+        raise HTTPException(409, "Hãy thêm tài khoản Gemini HTTP và cài thư viện trước khi kích hoạt.")
+    migrated = _activate_gemini_http_grants()
+    OFFICIAL_WEB_CONNECTIONS["gemini-web"].save(WebConnectionSettings(
+        mode="http", image_model=OFFICIAL_WEB_CONNECTIONS["gemini-web"].settings()["image_model"]))
+    return JSONResponse({"ready": True, "mode": "http", "client_grants_updated": migrated,
+                         "verified_live_image": False, "video_ready": False,
+                         "requires_chrome": False}, headers=NO_STORE)
+
+
+@app.get("/admin/gemini-image-http")
+def get_gemini_image_http(_=Depends(auth)):
+    return JSONResponse({**gemini_image_http.status(),
+                         "active": _default_web_connection("gemini-web") == "browser",
+                         "text_connection_unchanged": True}, headers=NO_STORE)
+
+
+@app.post("/admin/gemini-image-http/credentials")
+def save_gemini_image_http_cookies(body: GeminiWebImageCookiesInput, _=Depends(auth)):
+    return JSONResponse(gemini_image_http.configure(
+        body.psid.get_secret_value(),
+        body.psidts.get_secret_value() if body.psidts else ""), headers=NO_STORE)
+
+
+@app.delete("/admin/gemini-image-http/credentials")
+def clear_gemini_image_http_cookies(_=Depends(auth)):
+    return JSONResponse(gemini_image_http.disconnect(), headers=NO_STORE)
+
+
+def _activate_gemini_http_image_grants():
+    """Back up and switch ONLY Chrome-scoped Gemini image grants to HTTP."""
+    pending = []
+    for client in store.list_clients():
+        if client.get("revoked_at") or "gemini-web" not in client.get("providers", []):
+            continue
+        rules = client.get("rules")
+        entry = rules.get("gemini-web/image") if isinstance(rules, dict) else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("accounts"), list):
+            continue
+        before = entry["accounts"]
+        after = list(dict.fromkeys(
+            gemini_image_http.account_id
+            if (isinstance(aid, str) and
+                (aid.startswith("ext-gemini-web-") or aid == "linked-chrome"
+                 or managed_web.has_account(aid, "gemini-web"))) else aid
+            for aid in before
+        ))
+        if before != after:
+            pending.append((client["id"], client.get("revision", 0),
+                            {**rules, "gemini-web/image": {**entry, "accounts": after}}))
+    if not pending:
+        return 0
+    folder = Path(CFG.data_dir) / "backups" / "gemini-image-http"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder.chmod(0o700)
+    backup = folder / ("api-clients-" + uuid.uuid4().hex + ".json")
+    shutil.copy2(store.clients_file, backup)
+    backup.chmod(0o600)
+    try:
+        for client_id, revision, rules in pending:
+            store.update_client(client_id, rules=rules, expected_revision=revision)
+    except (ClientRevisionConflict, OSError):
+        raise HTTPException(409, "Quyền Gemini vừa thay đổi; đã sao lưu để đối chiếu.") from None
+    return len(pending)
+
+
+@app.post("/admin/gemini-image-http/activate")
+def activate_gemini_http_image(_=Depends(auth)):
+    if _default_web_connection("gemini-web") != "browser":
+        raise HTTPException(409, "Để giữ văn bản Gemini hiện tại, cần chọn kết nối tài khoản web.")
+    if not (gemini_image_http.status()["configured"] and gemini_image_http.status()["ready"]):
+        raise HTTPException(409, "Chưa có phiên Gemini Web HTTP để sử dụng tạo ảnh.")
+    changed = _activate_gemini_http_image_grants()
+    return JSONResponse({"ready": True, "image_mode": "http-web",
+                         "client_grants_updated": changed, "requires_chrome": False,
+                         "verified_live_image": False}, headers=NO_STORE)
+
+
+@app.post("/admin/chatgpt-native/accounts/import")
+def import_native_chatgpt_token(body: NativeChatGPTTokenInput, _=Depends(auth)):
+    return JSONResponse(native_chatgpt_accounts.import_token(
+        body.access_token.get_secret_value(),
+        refresh_token=body.refresh_token.get_secret_value() if body.refresh_token else "",
+        email=body.email, source="codex"), headers=NO_STORE)
+
+
+@app.post("/admin/chatgpt-native/accounts/{account_id}/verify")
+async def verify_native_chatgpt_account(account_id: str, _=Depends(auth)):
+    return JSONResponse(await native_chatgpt_accounts.verify(account_id), headers=NO_STORE)
+
+
+@app.post("/admin/chatgpt-native/accounts/{account_id}/{action}")
+def update_native_chatgpt_account(account_id: str, action: Literal["enable", "disable", "delete"],
+                                  _=Depends(auth)):
+    return JSONResponse(native_chatgpt_accounts.action(account_id, action), headers=NO_STORE)
+
+
+@app.post("/admin/chatgpt-native/oauth/start")
+async def native_chatgpt_oauth_start(body: NativeChatGPTOAuthStartInput, _=Depends(auth)):
+    return JSONResponse(await native_chatgpt_accounts.start(body.email, account_id=body.account_id),
+                        headers=NO_STORE)
+
+
+@app.get("/admin/chatgpt-native/oauth/status/{session_id}")
+def native_chatgpt_oauth_status(session_id: str, _=Depends(auth)):
+    return JSONResponse(native_chatgpt_accounts.oauth_status(session_id), headers=NO_STORE)
+
+
+@app.post("/admin/chatgpt-native/oauth/finish")
+async def native_chatgpt_oauth_finish(body: NativeChatGPTOAuthFinishInput, _=Depends(auth)):
+    return JSONResponse(await native_chatgpt_accounts.finish(body.session_id, body.callback), headers=NO_STORE)
+
+
+@app.get("/auth/callback")
+async def native_chatgpt_oauth_callback(request: Request):
+    """Loopback-only redirect; the random OAuth state authorizes this callback."""
+    if request.url.hostname != "127.0.0.1" or not request.client or request.client.host not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "Chỉ chấp nhận xác thực ChatGPT trên máy hiện tại.")
+    state = request.query_params.get("state", "")
+    if len(state) < 20 or len(str(request.url)) > 10000:
+        raise HTTPException(400, "Thông tin callback OAuth không hợp lệ.")
+    session_id = native_chatgpt_accounts.session_for_state(state)
+    succeeded = True
+    try:
+        await native_chatgpt_accounts.finish(session_id, str(request.url))
+    except HTTPException:
+        succeeded = False
+    message = ("Đã liên kết tài khoản ChatGPT. Bạn có thể đóng tab này và quay lại mac2API."
+               if succeeded else
+               "Chưa thể liên kết ChatGPT. Quay lại mac2API để xem trạng thái rồi đăng nhập lại.")
+    return HTMLResponse(
+        "<!doctype html><html lang='vi'><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<title>Xác thực ChatGPT – mac2API</title>"
+        "<body style='font:16px system-ui;padding:48px;max-width:640px;margin:auto;"
+        "background:#111827;color:#f4f6fb'>"
+        "<h1>Xác thực ChatGPT</h1><p>" + message + "</p>"
+        "<p>mac2API không hiển thị mã hay token đăng nhập trên trang này.</p></body></html>",
+        status_code=200 if succeeded else 400,
+        headers={**NO_STORE, "Referrer-Policy": "no-referrer",
+                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"},
+    )
+
+
+def _activate_native_chatgpt_grants():
+    """Convert only old Chrome ChatGPT grants, preserving all other scopes."""
+    pending = []
+    for client in store.list_clients():
+        if client.get("revoked_at") or "chatgpt" not in client.get("providers", []):
+            continue
+        rules = client.get("rules")
+        if not isinstance(rules, dict):
+            continue
+        updated = dict(rules)
+        changed = False
+        for model in ("chatgpt/text",):
+            entry = rules.get(model)
+            if not isinstance(entry, dict) or not isinstance(entry.get("accounts"), list):
+                continue
+            before = entry["accounts"]
+            after = list(dict.fromkeys(
+                native_chatgpt.account_id if isinstance(aid, str) and _chatgpt_browser_account(aid) else aid
+                for aid in before
+            ))
+            if before != after:
+                updated[model] = {**entry, "accounts": after}
+                changed = True
+        if changed:
+            pending.append((client["id"], client.get("revision", 0), updated))
+    if not pending:
+        return 0
+    backup_dir = Path(CFG.data_dir) / "backups" / "chatgpt-native"
+    backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    backup_dir.chmod(0o700)
+    backup = backup_dir / ("api-clients-" + uuid.uuid4().hex + ".json")
+    shutil.copy2(store.clients_file, backup)
+    backup.chmod(0o600)
+    try:
+        for client_id, revision, updated in pending:
+            store.update_client(client_id, rules=updated, expected_revision=revision)
+    except (ClientRevisionConflict, OSError) as exc:
+        raise HTTPException(409, "Phân quyền vừa thay đổi; đã lưu bản sao trước khi sửa. "
+                                 "Kiểm tra quyền ChatGPT rồi thử lại.") from exc
+    return len(pending)
+
+
+def _replace_embedded_chatgpt_web_grants():
+    """Back up and update only authorized ChatGPT grants to the embedded pool."""
+    changes = []
+    for client in store.list_clients():
+        if client.get("revoked_at") or "chatgpt" not in client.get("providers", []):
+            continue
+        rules = client.get("rules")
+        if not isinstance(rules, dict):
+            continue
+        updated = dict(rules)
+        modified = False
+        for model in ("chatgpt/text", "chatgpt/image"):
+            entry = rules.get(model)
+            if not isinstance(entry, dict) or not isinstance(entry.get("accounts"), list):
+                continue
+            before = entry["accounts"]
+            after = list(dict.fromkeys(
+                embedded_chatgpt_web.account_id
+                if isinstance(aid, str) and (aid in {native_chatgpt.account_id, chatgpt2api.account_id}
+                                             or _chatgpt_browser_account(aid))
+                else aid for aid in before
+            ))
+            if after != before:
+                updated[model] = {**entry, "accounts": after}
+                modified = True
+        if modified:
+            changes.append((client["id"], client.get("revision", 0), updated))
+    if not changes:
+        return 0
+    directory = Path(CFG.data_dir) / "backups" / "chatgpt-web-embedded"
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.chmod(0o700)
+    backup = directory / ("api-clients-" + uuid.uuid4().hex + ".json")
+    shutil.copy2(store.clients_file, backup)
+    backup.chmod(0o600)
+    try:
+        for client_id, revision, rules in changes:
+            store.update_client(client_id, rules=rules, expected_revision=revision)
+    except (ClientRevisionConflict, OSError):
+        raise HTTPException(409, "Phân quyền thay đổi đồng thời; đã lưu bản sao lưu. "
+                                 "Kiểm tra lại phân quyền trước khi tiếp tục.") from None
+    return len(changes)
+
+
+@app.post("/admin/chatgpt-native/activate")
+def activate_native_chatgpt(_=Depends(auth)):
+    if not native_chatgpt_accounts.ready():
+        raise HTTPException(409, "Chưa xác minh phiên ChatGPT trực tiếp. Giữ nguyên kết nối cũ.")
+    migrated = _activate_native_chatgpt_grants()
+    OFFICIAL_WEB_CONNECTIONS["chatgpt"].save(WebConnectionSettings(
+        mode="native", image_model=OFFICIAL_WEB_CONNECTIONS["chatgpt"].settings()["image_model"]))
+    return JSONResponse({"mode": "native", "ready": True,
+                         "client_grants_updated": migrated, "browser_fallback": False},
+                        headers=NO_STORE)
+
+
 WebConnectionProvider = Literal["chatgpt", "gemini-web"]
 
 
@@ -3858,6 +4537,11 @@ def get_web_connection(provider: WebConnectionProvider, _=Depends(auth)):
                          "official_text_model": official["text_model"],
                          "official_key_from_env": official["key_from_env"],
                          "external_configured": external.status()["configured"],
+                         "web_configured": embedded_chatgpt_web.status()["configured"] if provider == "chatgpt" else False,
+                         "native_configured": native_chatgpt_accounts.status()["configured"] if provider == "chatgpt" else False,
+                         "codex_image": codex_image_http.status() if provider == "chatgpt" else None,
+                         "gemini_http_image": gemini_image_http.status() if provider == "gemini-web" else None,
+                         "gemini_http": gemini_web_http.status() if provider == "gemini-web" else None,
                          "profiles": [account for account in chrome_bridge.list_accounts()
                                       if account["provider"] == provider]},
                         headers=NO_STORE)
@@ -3865,6 +4549,19 @@ def get_web_connection(provider: WebConnectionProvider, _=Depends(auth)):
 
 @app.put("/admin/connections/{provider}")
 def save_web_connection(provider: WebConnectionProvider, settings: WebConnectionSettings, _=Depends(auth)):
+    if settings.mode == "http":
+        if provider != "gemini-web" or not gemini_web_http.status()["ready"]:
+            raise HTTPException(400, "Gemini Web HTTP chưa có tài khoản sẵn sàng.")
+        _activate_gemini_http_grants()
+    if settings.mode == "web":
+        if provider != "chatgpt" or not embedded_chatgpt_web.status()["image_ready"]:
+            raise HTTPException(400, "Chưa có phiên ChatGPT Web HTTP xác minh quyền tạo ảnh.")
+        _replace_embedded_chatgpt_web_grants()
+    if settings.mode == "native":
+        if provider != "chatgpt" or not native_chatgpt_accounts.ready():
+            raise HTTPException(400, "Chưa có phiên ChatGPT HTTP đã xác minh.")
+        # Keep the same account-grant migration for UI and direct API users.
+        _activate_native_chatgpt_grants()
     if settings.mode == "external" and not WEB_GATEWAYS[provider].status()["configured"]:
         raise HTTPException(400, "Chưa có kết nối dịch vụ riêng đã lưu.")
     OFFICIAL_WEB_CONNECTIONS[provider].save(settings)
@@ -3927,13 +4624,24 @@ def _client_key_catalog():
     for account in [*managed_web.list_accounts(), *chrome_bridge.list_accounts()]:
         accounts.setdefault(account["provider"], []).append(
             {key: account[key] for key in ("id", "label", "enabled", "verified")})
-    for gateway in (*OFFICIAL_WEB_CONNECTIONS.values(), *WEB_GATEWAYS.values()):
+    for gateway in (*OFFICIAL_WEB_CONNECTIONS.values(), *WEB_GATEWAYS.values(),
+                    native_chatgpt, embedded_chatgpt_web, gemini_web_http):
         status = gateway.status()
         if status["configured"]:
             accounts.setdefault(gateway.provider, []).append({"id": gateway.account_id, "label": gateway.label,
                                                        "enabled": True, "verified": status["ready"]})
-    entries = [{"id": model, "provider": provider, "kind": kind, "accounts": accounts.get(provider, [])}
-               for model, (provider, kind) in MODULES.items()]
+    entries = []
+    for model, (provider, kind) in MODULES.items():
+        options = list(accounts.get(provider, []))
+        if model == "chatgpt/image" and codex_image_http.auth_file.is_file():
+            status = codex_image_http.status()
+            options.append({"id": codex_image_http.account_id, "label": codex_image_http.label,
+                            "enabled": True, "verified": status["ready"]})
+        if model == "gemini-web/image" and gemini_image_http.status()["configured"]:
+            status = gemini_image_http.status()
+            options.append({"id": gemini_image_http.account_id, "label": gemini_image_http.label,
+                            "enabled": True, "verified": status["ready"]})
+        entries.append({"id": model, "provider": provider, "kind": kind, "accounts": options})
     entries.extend({"id": item["model_id"], "provider": item["id"], "kind": "text", "accounts": [],
                     "configured": item["configured"]} for item in chat_providers.status())
     return entries

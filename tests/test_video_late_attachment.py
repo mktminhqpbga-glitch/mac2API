@@ -79,6 +79,14 @@ def cases(source):
     result["claim_no_attachment"] = scenario(source, cn, ready_at=None, timeout=45)
     result["claim_only_cover"] = scenario(source, cn, ready_at=None, timeout=45, cover=True)
     result["stop_lifecycle"] = scenario(source, cn, ready_at=30, stop_until=20)
+    for label, text in (
+        ("vi_processing", "Video đang được tạo, vui lòng đợi."),
+        ("vi_rendering", "Đang kết xuất video theo ảnh vừa tải lên."),
+        ("en_processing", "Your video is being generated."),
+        ("en_rendering", "Rendering your video now."),
+        ("zh_processing", "视频生成中，请稍候。"),
+    ):
+        result[label] = scenario(source, text, ready_at=60)
     refusal = "视频没生成成功：你这个账号所在的国家/地区目前不支持视频生成。"
     result["explicit_refusal"] = scenario(source, refusal)
     result["claim_then_refusal"] = scenario(source, cn, later_text=(12, refusal))
@@ -106,6 +114,8 @@ def cases(source):
         ("negated_none", "No video has been generated."),
         ("claim_then_upload_failed", "The video was generated, but the upload failed."),
         ("failed_after_claim", "视频已生成，但随后处理失败，无法提供视频。"),
+        ("vi_video_refused", "Không thể tạo video từ yêu cầu này."),
+        ("vi_video_failed", "Video đã tạo nhưng xử lý thất bại."),
     ):
         result[label] = scenario(source, text)
     return result
@@ -125,6 +135,8 @@ def main():
             assert item["outcome"] == "timeout" and 45 <= item["elapsed"] < 46, (name, item)
         elif name == "stop_lifecycle":
             assert item["outcome"] == "video" and item["elapsed"] >= 30, (name, item)
+        elif name.endswith(("_processing", "_rendering")):
+            assert item["outcome"] == "video" and item["elapsed"] >= 60, (name, item)
         elif name in ("image_arrives_during_offer", "vi_claim_then_attachment"):
             assert item["outcome"] == "image" and item["elapsed"] >= 20, (name, item)
         else:

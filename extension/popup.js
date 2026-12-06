@@ -456,6 +456,52 @@ async function linkWebProvider(provider) {
   }
 }
 
+async function syncGeminiHttp(){
+  const button = $('syncGeminiHttp');
+  const base = normBase($('base').value) || LOCAL_BASE;
+  const key = $('key').value.trim();
+  let url;
+  try { url = new URL(base); } catch {}
+  if (!url || !['127.0.0.1','localhost','[::1]'].includes(url.hostname) ||
+      url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' ||
+      url.search || url.hash) {
+    return log('Chỉ đồng bộ phiên Gemini tới mac2API localhost đã cấp quyền.', 'bad');
+  }
+  if (!key) return log('Hãy nhập khóa quản trị mac2API.', 'bad');
+  button.disabled = true;
+  try {
+    const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
+    if (!tabAtOrigin(tab, ['https://gemini.google.com']) || tab.incognito) {
+      return log('Mở Gemini đã đăng nhập trong Chrome thường đúng hồ sơ rồi chọn Đồng bộ.', 'bad');
+    }
+    await checkServer(base, key);
+    const stores = await chrome.cookies.getAllCookieStores();
+    const store = stores.find(s => s.tabIds.includes(tab.id));
+    if (!store) throw new Error('Không xác nhận được kho cookie của đúng hồ sơ Chrome.');
+    const all = await chrome.cookies.getAll({url:'https://gemini.google.com/app',storeId:store.id});
+    const getCookie = name => all.find(c => c.name === name && c.value)?.value || '';
+    const psid = getCookie('__Secure-1PSID');
+    const psidts = getCookie('__Secure-1PSIDTS');
+    if (!psid) return log('Chưa tìm thấy cookie đăng nhập Gemini. Hãy đăng nhập Gemini rồi thử lại.', 'bad');
+    const reply = await fetch(base+'/admin/gemini-image-http/credentials',{
+      method:'POST', redirect:'error', credentials:'omit', cache:'no-store',
+      signal:AbortSignal.timeout(15000),
+      headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+      body:JSON.stringify({psid,psidts})
+    });
+    if (!reply.ok) {
+      const data=await reply.json().catch(()=>({}));
+      throw new Error(typeof data.detail === 'string' ? data.detail :
+        'Không lưu được phiên Gemini HTTP (HTTP '+reply.status+').');
+    }
+    log('Đã đồng bộ phiên Gemini HTTP vào mac2API cục bộ. Mở Gemini → Cài đặt nâng cao và bấm Ưu tiên ảnh Gemini qua HTTP. Cookie chỉ được truyền khi bạn bấm Đồng bộ.', 'ok');
+  }catch(error){
+    log(error.message || 'Đồng bộ phiên Gemini thất bại.', 'bad');
+  }finally{
+    button.disabled=false;
+  }
+}
+
 applyLang();
 $('extensionVersion').textContent = 'v' + chrome.runtime.getManifest().version;
 $('directChrome').addEventListener('change', () => {
@@ -465,6 +511,7 @@ $('directChrome').addEventListener('change', () => {
 $('langSel').addEventListener('change', (e) => setLang(e.target.value));
 $('go').addEventListener('click', run);
 $('checkConnection').addEventListener('click', checkConnection);
+$('syncGeminiHttp').addEventListener('click', syncGeminiHttp);
 for (const [provider, {button}] of Object.entries(WEB_BUTTONS)) {
   $(button).addEventListener('click', () => linkWebProvider(provider));
 }

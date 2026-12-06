@@ -1,6 +1,6 @@
 # MUSE2API
 
-Bản tổng hợp mac2API 1.6.33 gồm mã máy chủ, bảng quản trị, tiện ích Chrome/Edge 1.0.14 và các adapter MacFlow/Toonflow. [Nhật ký phiên bản](CHANGELOG.md)
+Bản tổng hợp mac2API 1.6.33 gồm mã máy chủ, bảng quản trị, tiện ích Chrome/Edge 1.0.15 và các adapter MacFlow/Toonflow. [Nhật ký phiên bản](CHANGELOG.md)
 
 MUSE2API cung cấp API kiểu OpenAI để gọi các tính năng chat, tạo ảnh và tạo video của [Muse.ai](https://muse.ai/). Máy chủ Python chạy FastAPI và điều khiển Chromium qua Chrome DevTools Protocol (CDP). Muse.ai thực hiện việc tạo nội dung. Dịch vụ quản lý cookie, hàng đợi, tài khoản, proxy và kết quả tải về.
 
@@ -61,7 +61,7 @@ Nếu Chromium nằm ngoài PATH, đặt `MUSE2API_CHROMIUM` thành đường d�
 ## Nhập tài khoản Muse
 
 1. Trong **Muse → Tiện ích nhập tài khoản Muse**, tải tiện ích rồi nạp thư mục giải nén vào Chrome hoặc Edge.
-2. Đăng nhập Muse.ai và mở tiện ích **v1.0.14** trong chính cửa sổ đó. Với chế độ ẩn danh hoặc InPrivate, hãy cấp quyền chạy tiện ích trong chế độ tương ứng.
+2. Đăng nhập Muse.ai và mở tiện ích **v1.0.15** trong chính cửa sổ đó. Với chế độ ẩn danh hoặc InPrivate, hãy cấp quyền chạy tiện ích trong chế độ tương ứng.
 3. Điền địa chỉ dịch vụ và khóa quản trị. Bấm **Kiểm tra kết nối**, rồi **Muse** để nhập tài khoản.
 4. Trong mục **Muse**, bấm **Kiểm tra** để mở Muse bằng Chromium trên máy chủ và xác minh phiên.
 
@@ -155,9 +155,200 @@ Trong mac2API, mở **ChatGPT** hoặc **Gemini Web** và chọn cách kết n�
 
 Lượt gọi qua kết nối trực tiếp được tính theo tài khoản API của nhà cung cấp. Mục **Cài đặt mô hình** cho phép đổi mô hình văn bản và ảnh. Mô hình ảnh mặc định là `gpt-image-1.5` cho OpenAI và `gemini-2.5-flash-image` cho Gemini. Cách kết nối mặc định áp dụng cho quản trị viên và khóa chỉ phân quyền theo nhà cung cấp. Khóa đã chọn tài khoản cụ thể chỉ dùng tài khoản được cấp.
 
+### Đăng nhập ChatGPT trực tiếp bằng OAuth (không qua ChatGPT2API)
+
+Mở **ChatGPT → Cài đặt nâng cao → Đăng nhập ChatGPT trực tiếp**, bấm
+**Đăng nhập bằng ChatGPT**. Trình duyệt hiện tại chỉ được dùng để xác thực
+trên `auth.openai.com`. OpenAI chuyển hướng về
+`http://127.0.0.1:18610/auth/callback`; mac2API tự kiểm tra OAuth
+`state`, PKCE và chữ ký ID token, nhận access/refresh token rồi lưu
+an toàn. Giao diện tự cập nhật trạng thái, không cần dán token hay callback.
+Luồng dành cho ứng dụng mã nguồn mở chạy cục bộ đăng ký
+`dynamic_agent_client` lần đầu, lưu client ID được cấp và host ID cố định
+cho lần đăng nhập sau; không yêu cầu API key OpenAI riêng.
+
+* Việc đăng nhập có thể hoàn tất nhưng chưa được cấp quyền
+  `chatgpt.tokens.use.direct`. mac2API **không tự kích hoạt** nếu chưa
+  được cấp quyền và chưa xác nhận danh sách model bằng GET
+  `https://api.openai.com/v1/models`. Kiểm thử này **không gọi tạo nội dung**.
+* Sau khi có phiên sẵn sàng, nút **Dùng kết nối HTTP trực tiếp cho văn bản**
+  sẽ sao lưu `api-clients.json`, chuyển riêng quyền
+  `chatgpt/text` từ Chrome sang `chatgpt-native:pool` và không tự chuyển
+  về Chrome nếu HTTP lỗi. **Tạo ảnh vẫn dùng kết nối Chrome hiện tại**,
+  vì luồng chia sẻ hạn mức ChatGPT chưa hỗ trợ công cụ tạo ảnh.
+* Lệnh văn bản dùng `POST https://api.openai.com/v1/responses` với
+  `store:false`, `stream:true` và model có trong danh sách của tài khoản.
+  Mỗi lần chỉ một tác vụ; kết quả chưa rõ không được gửi lại tự động.
+  Yêu cầu OpenAI Chat Completions có `tools` kiểu `function` được chuyển
+  thành namespace tool của Responses API. mac2API chuyển cả `tool_calls`
+  theo SSE và `function_call_output` ở lượt tiếp theo, **không tự chạy
+  công cụ**: ứng dụng khách thực thi và gửi kết quả về. Những công cụ
+  không được OAuth hỗ trợ (như hosted MCP, file_search, image_generation)
+  sẽ báo lỗi rõ ràng, không bị tự động bỏ đi. Kiểm thử offline:
+  `venv/bin/python tests/test_native_chatgpt_tools.py`.
+* Tài khoản, client ID được cấp và refresh token lưu trong
+  `data/chatgpt-native-accounts.json` (quyền `0600`), không trả token
+  ra trang quản trị. Khoá `m2c_…`, Muse và Gemini không đổi.
+
+Đây là quyền truy cập theo gói ChatGPT nếu tài khoản đủ điều kiện và
+cho phép chia sẻ hạn mức, **không phải API key tính phí chính thức**.
+Mọi kiểm thử tự động trong repo đều offline, không gửi prompt thật.
+Tài liệu OpenAI:
+`https://developers.openai.com/siwc/token-sharing-open-source/sign-in`.
+
+### Tạo ảnh ChatGPT qua Codex CLI OAuth — không cần Chrome khi gửi lệnh
+
+mac2API có thể sử dụng **phiên ChatGPT đã đăng nhập bằng Codex CLI**
+để gửi ảnh trực tiếp tới endpoint Codex Images HTTP nội bộ
+`https://chatgpt.com/backend-api/codex/images/generations`.
+Đây là luồng khác với quyền OAuth OSS dùng Responses API cho văn bản.
+Không cần nhập API key tính phí, không cần chạy ChatGPT2API ngoài, không mở
+tab Chrome khi tạo ảnh. **Bản này chưa gửi ảnh thật để kiểm tra quyền**.
+Đường Codex Images không phải API công khai có cam kết ổn định.
+
+- Đăng nhập Codex CLI bằng ChatGPT một lần (nếu chưa có):
+  `codex login`. mac2API đọc `~/.codex/auth.json` (hoặc
+  `$CODEX_HOME/auth.json`) có quyền `0600`, chỉ đọc, không sửa file,
+  không sao chép token vào dữ liệu mac2API.
+- Mở **ChatGPT → Cài đặt nâng cao → Tạo ảnh HTTP bằng tài khoản ChatGPT
+  (Codex CLI)**. Bấm **Ưu tiên ảnh qua Codex HTTP**. Văn bản OAuth giữ
+  nguyên. mac2API sao lưu `api-clients.json` rồi cập nhật riêng quyền
+  `chatgpt/image` đang cấp cho tiện ích Chrome sang `chatgpt-codex:image`;
+  không chỉnh quyền Muse, Gemini hoặc `chatgpt/text`.
+- Gọi `POST /chatgpt/v1/images/generations` với
+  `{"model":"chatgpt/image","prompt":"..."}` theo API mac2API.
+  Tạo ảnh trả về tệp media như trước, hoặc `b64_json` nếu yêu cầu.
+  mac2API không tự retry POST ảnh khi hết hạn, timeout hoặc chưa xác định
+  backend đã nhận lệnh.
+- Khi token Codex CLI hết hạn, mac2API **dừng trước khi gửi** thay vì
+  tự mở Chrome hoặc đổi sang phiên OAuth văn bản không tương thích.
+  Đăng nhập/gia hạn lại trong Codex CLI rồi kiểm tra trạng thái.
+
+Chỉ **đọc thấy** một phiên Codex CLI không làm mac2API tự đổi đường
+tạo ảnh đang hoạt động. Phải chọn nút ưu tiên HTTP riêng; trạng thái
+được lưu trong `runtimeData/mac2api/data/chatgpt-codex-image.enabled`.
+Điều này bảo vệ các tác vụ tạo ảnh đang dùng Chrome cho đến khi người
+dùng quyết định bật đường Codex chưa được kiểm tra bằng ảnh thật.
+
+Các bước trên chỉ sẵn sàng gửi nếu Codex CLI đang có phiên ChatGPT hợp lệ
+trên máy; quyền tạo ảnh thực tế còn phụ thuộc tài khoản và endpoint.
+Chi tiết kiểm thử: `venv/bin/python tests/test_codex_image_http.py`.
+Nguồn tham khảo upstream: `openai/codex` mục
+`codex-rs/codex-api/src/endpoint/images.rs`.
+
+### ChatGPT Web HTTP nhúng từ ChatGPT2API (AGPL-3.0-only)
+
+mac2API có thêm lựa chọn **ChatGPT Web HTTP (nhúng AGPL-3.0)**. Tính năng
+này sử dụng mã nguồn ChatGPT2API trực tiếp trong **cùng tiến trình Python
+trên cổng 18610**; **không** chạy dịch vụ nền ChatGPT2API, không gọi cổng
+3180 và không tự mở một phiên Chrome khác để xử lý nội dung.
+**Toàn bộ 427 tệp nguồn được Git theo dõi** ở bản upstream cố định
+đã được đưa vào `third_party/chatgpt2api/`, gồm mã backend, API,
+Vue frontend, tài liệu, cấu hình build, giấy phép và NOTICE.
+Danh sách từng tệp nằm trong `UPSTREAM_FILES.txt`. Chỉ phần backend Web
+HTTP/OAuth cần thiết được nạp vào mac2API; không khởi chạy giao diện
+quản trị hoặc server riêng của upstream.
+
+mac2API đã nối `chatgpt/text` và `chatgpt/image` tới adapter
+ChatGPT Web nhúng (ảnh dùng pipeline `gpt-image-2.6` của upstream).
+Route `POST /chatgpt/v1/images/generations` được kiểm thử offline với
+ảnh giả lập qua API của mac2API, không cần Chrome và không gọi AI thật.
+**Chỉ sử dụng được tạo ảnh Web HTTP thực tế khi có một phiên ChatGPT Web
+riêng đã được xác minh.** Token OAuth OSS dành cho văn bản không được
+tự chuyển sang backend Web ảnh; nếu chưa có phiên, mac2API trả lỗi rõ
+ràng và giữ cấu hình hiện có.
+
+**Cảnh báo xác thực (30/11/2026):** phương thức đăng nhập Web HTTP của
+ChatGPT2API dùng OAuth Client ID của OpenAI Platform và callback
+`platform.openai.com/auth/callback`. Với mac2API, màn hình OpenAI báo
+“Mã token xác thực của bạn không còn hợp lệ” ngay khi đăng nhập, trước
+khi máy chủ nhận callback. Tạo liên kết mới hoặc xóa token ở mac2API không
+chữa được việc OpenAI từ chối bước này. Không nên tiếp tục thử nhiều lần.
+Giao diện chuyển **Đăng nhập ChatGPT (OAuth chính thức)** lên thành hành
+động chính; người dùng chỉ có thể thử cách Web không chính thức sau khi
+chủ động mở mục thử nghiệm. OAuth chính thức dùng client ID đăng ký riêng,
+chỉ áp dụng cho văn bản; tạo ảnh tiếp tục qua Chrome.
+
+Để kiểm tra hoặc kích hoạt: mở **ChatGPT → Cài đặt nâng cao → ChatGPT Web
+HTTP nhúng (thử nghiệm)**. Nếu tài khoản ChatGPT Web đã liên kết, nhấn
+**Kiểm tra phiên** (chỉ GET danh sách model, không tạo nội dung).
+Sau khi phiên được xác minh, nhấn **Kích hoạt ChatGPT Web cho văn bản và
+ảnh**. mac2API sao lưu `api-clients.json`, chỉ chuyển quyền
+ChatGPT đã liên kết sang `chatgpt-web:pool`, giữ nguyên khóa `m2c_…`
+cùng Muse/Gemini. Nếu chưa có phiên Web và OpenAI từ chối đăng nhập,
+**không nên thử mã OAuth Platform lặp đi lặp lại**. Dùng OAuth OSS cho
+văn bản và kết nối Chrome đã mở cho ảnh cho tới khi có phương thức
+xác thực Web hợp lệ.
+
+Giao thức ChatGPT Web là **không chính thức**: có thể yêu cầu CAPTCHA,
+thay đổi endpoint, giới hạn tài khoản hoặc trả lỗi không xác định. mac2API
+không vượt qua bước xác minh của website và **không tự POST lại** khi
+không biết upstream đã nhận tác vụ hay chưa. Kiểm thử offline dùng
+mô phỏng thay vì gọi tác vụ trả phí; không thể xác nhận hoạt động với tài
+khoản thật cho đến khi người dùng chủ động đăng nhập.
+
+**Giấy phép và mã nguồn:** ChatGPT2API (Copyright 2026 yukkcat và các
+đóng góp viên) được tích hợp từ commit
+`caa25f4708c9d672e940d8b400a254fd0b01f0a3` theo
+**GNU AGPL-3.0-only**, kèm NOTICE ghi nhận các phần MIT upstream.
+Giấy phép và mã nguồn nguyên gốc trong `third_party/chatgpt2api/`;
+các thay đổi tích hợp được ghi trong `NOTICE_CHATGPT_WEB.md`.
+Tính năng mạng của bản tích hợp chịu các nghĩa vụ AGPL-3.0, bao gồm
+việc cung cấp mã nguồn tương ứng cho người tương tác qua mạng; bản
+mã nguồn hiện tại có tại:
+`http://127.0.0.1:18610/legal/chatgpt-web/source`.
+Giấy phép: `/legal/chatgpt-web/license`, bản quyền:
+`/legal/chatgpt-web/notice`. Mã mac2API có trước khi tích hợp giữ
+nguyên thông báo MIT trong `LICENSE`. Không push hoặc phát hành tự động.
+
 ### Dùng tài khoản web đã đăng nhập
 
-1. Trong mục **ChatGPT** hoặc **Gemini**, mở **Cài đặt nâng cao**. Chọn và lưu **Tài khoản web** nếu đang dùng cách kết nối khác. Chọn **Tải tiện ích Chrome** rồi cài hoặc tải lại tiện ích **1.0.14**.
+**Gemini Web2API HTTP nhúng, nhiều tài khoản:** Vào **Gemini → Cài đặt nâng cao →
+Gemini Web2API HTTP trực tiếp**, thêm cookie phiên của tài khoản Google do bạn
+chủ động cung cấp, kiểm tra trạng thái rồi kích hoạt. Chế độ này hỗ trợ tuyến
+chat/stream, ảnh và ảnh tham chiếu/chỉnh ảnh qua HTTP trong cùng tiến trình Python,
+không cần Google AI Studio API key hoặc Chrome lúc gửi tác vụ; Veo hiện trả `501`
+vì chưa xác minh được khả năng tạo video. Xem [chi tiết nghiên cứu, triển khai
+và kiểm thử](docs/gemini-web-http.md). Bộ kết nối ảnh Gemini HTTP một tài khoản
+dưới đây vẫn được giữ để tương thích với cấu hình đã sử dụng.
+
+#### Tạo ảnh Gemini Web HTTP — không mở tab Chrome khi gửi
+
+mac2API tích hợp adapter Gemini Web HTTP bằng thư viện `gemini-webapi==1.21.0`
+(giao thức Google Gemini Web không chính thức, **không** dùng Gemini API key).
+Khác với ChatGPT Codex OAuth, Gemini Web cần cookie phiên của chính
+tài khoản Google đang đăng nhập. Cookie `__Secure-1PSID` (và tùy chọn
+`__Secure-1PSIDTS`) chỉ được đồng bộ **khi người dùng chọn**.
+Không tự đọc, gửi hoặc đồng bộ cookie ngầm. Không cần Chrome đang chạy khi
+gửi lệnh ảnh nếu phiên HTTP tiếp tục hợp lệ.
+
+1. Cài/tải lại tiện ích **1.0.15** vào chính Chrome Profile đang dùng.
+   Đăng nhập `https://gemini.google.com/app` trong Chrome.
+2. Mở popup tiện ích ở tab Gemini, nhập địa chỉ và khóa quản trị mac2API
+   như trước, bấm **Đồng bộ phiên Gemini HTTP (không cần mở tab khi tạo ảnh)**.
+   Tiện ích chỉ chuyển hai cookie phiên kể trên về `127.0.0.1:18610`,
+   không gửi chúng ra máy chủ khác. Nếu không dùng tiện ích, có biểu mẫu
+   nhập cookie thủ công tại **Gemini → Cài đặt nâng cao**.
+3. Trong mac2API, vào **Gemini → Cài đặt nâng cao**, bấm
+   **Kiểm tra kết nối HTTP**, rồi **Ưu tiên ảnh Gemini qua HTTP**.
+   mac2API giữ kết nối văn bản hiện tại, sao lưu các khóa `m2c_` có
+   phân quyền Gemini và chỉ chuyển `gemini-web/image` sang
+   `gemini-web:http-image`. Không thay đổi Muse hoặc ChatGPT.
+4. Tạo ảnh bằng model `gemini-web/image` tại **Thử API** hoặc qua
+   `POST /gemini/v1/images/generations`. Yêu cầu được gửi qua HTTPS trực
+   tiếp trong tiến trình mac2API và chỉ gửi một lần. Nếu Google chặn
+   tải tệp ảnh HTTP (ví dụ HTTP 403), mac2API báo lỗi có thể kiểm tra,
+   không tự mở Chrome, không gửi trùng yêu cầu.
+
+**Lưu ý:** Thư viện Gemini Web HTTP không chính thức; Google có thể thay đổi
+giao thức, captcha hoặc ngăn tải ảnh ngoài trình duyệt. Kiểm thử tự động
+chỉ mô phỏng giao thức, **chưa khẳng định tạo ảnh thật** trên tài khoản của
+người dùng. Không có tác vụ AI có phí nào được gọi trong quá trình tích hợp.
+Cookie chỉ lưu trong `runtimeData/mac2api/data/gemini-image-http.json`
+với quyền `0600`, không trả lại qua API quản trị. Có nút
+**Xóa phiên HTTP đã lưu** để thu hồi bản sao cục bộ.
+
+1. Trong mục **ChatGPT** hoặc **Gemini**, mở **Cài đặt nâng cao**. Chọn và lưu **Tài khoản web** nếu đang dùng cách kết nối khác. Chọn **Tải tiện ích Chrome** rồi cài hoặc tải lại tiện ích **1.0.15**.
 2. Mở `chatgpt.com` hoặc `gemini.google.com` đã đăng nhập trong cửa sổ Chrome thường, trên cùng máy chạy mac2API. Mở tiện ích, dán khóa quản trị mac2API rồi bấm **ChatGPT** hoặc **Gemini**. Địa chỉ mặc định của tiện ích là `http://127.0.0.1:18610`.
 3. Trong **Khóa người dùng**, cấp quyền cho hồ sơ đã liên kết. Giữ Chrome mở khi xử lý tác vụ và dùng **Thử API** để kiểm tra văn bản hoặc ảnh.
 

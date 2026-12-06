@@ -6,3 +6,12 @@ websocket-client>=1.8
 python-multipart>=0.0.9
 
 httpx>=0.28,<1
+PyJWT>=2.10,<3
+cryptography>=44,<45
+curl-cffi>=0.15,<1
+pillow>=12.2,<13
+sqlalchemy>=2,<3
+psycopg2-binary>=2.9,<3
+pybase64>=1.4,<2
+tiktoken>=0.12,<1
+gemini-webapi==1.21.0
